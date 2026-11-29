@@ -71,15 +71,29 @@ const xyb_bias = 0.00379307325527544933;
 const xyb_cbrt_bias_encode = 0.15595420054924863;
 const xyb_cbrt_bias_decode = 0.15594113236791331;
 
-// CIE D65 White Point
-const d65_x = 95.047;
-const d65_y = 100.000;
-const d65_z = 108.883;
+// CIE D65 White Point (IEC 61966-2-1: x = 0.3127, y = 0.3290, Y = 100)
+const d65_x = 3127.0 / 32.9;
+const d65_y = 100.0;
+const d65_z = 3583.0 / 32.9;
 
-// CIELAB Constants
-const lab_epsilon = 0.008856;
-const lab_kappa_div_116 = 7.787;
+// CIELAB Constants (exact CIE standard rational values)
+const lab_epsilon = 216.0 / 24389.0;
+const lab_kappa_div_116 = 24389.0 / 3132.0;
 const lab_delta = 16.0 / 116.0;
+
+// Linear sRGB -> CIE XYZ (D65), exact rational values from IEC 61966-2-1 primaries
+const srgb_to_xyz: [3][3]f64 = .{
+    .{ 506752.0 / 1228815.0, 87881.0 / 245763.0, 12673.0 / 70218.0 },
+    .{ 87098.0 / 409605.0, 175762.0 / 245763.0, 12673.0 / 175545.0 },
+    .{ 7918.0 / 409605.0, 87881.0 / 737289.0, 1001167.0 / 1053270.0 },
+};
+
+// CIE XYZ (D65) -> Linear sRGB, exact inverse of srgb_to_xyz
+const xyz_to_srgb: [3][3]f64 = .{
+    .{ 12831.0 / 3959.0, -329.0 / 214.0, -1974.0 / 3959.0 },
+    .{ -851781.0 / 878810.0, 1648619.0 / 878810.0, 36519.0 / 878810.0 },
+    .{ 705.0 / 12673.0, -2585.0 / 12673.0, 705.0 / 667.0 },
+};
 
 // sRGB gamma transfer (IEC 61966-2-1)
 const srgb_linear_threshold = 0.0031308;
@@ -317,9 +331,10 @@ pub fn Rgb(comptime T: type) type {
 
         /// Converts RGB to 24-bit hexadecimal representation (0xRRGGBB format).
         pub fn hex(self: Rgb(T)) u24 {
-            const r: u8 = if (T == u8) self.r else @round(clamp(self.r, 0, 1) * 255);
-            const g: u8 = if (T == u8) self.g else @round(clamp(self.g, 0, 1) * 255);
-            const b: u8 = if (T == u8) self.b else @round(clamp(self.b, 0, 1) * 255);
+            const c = self.clamp();
+            const r: u8 = if (T == u8) c.r else @round(c.r * 255);
+            const g: u8 = if (T == u8) c.g else @round(c.g * 255);
+            const b: u8 = if (T == u8) c.b else @round(c.b * 255);
             return (@as(u24, r) << 16) | (@as(u24, g) << 8) | @as(u24, b);
         }
 
@@ -332,6 +347,16 @@ pub fn Rgb(comptime T: type) type {
         pub fn invert(self: Rgb(T)) Rgb(T) {
             const max = if (T == u8) 255 else 1.0;
             return .{ .r = max - self.r, .g = max - self.g, .b = max - self.b };
+        }
+
+        /// Clamps float channels to [0, 1]. No-op for `u8`.
+        pub fn clamp(self: Rgb(T)) Rgb(T) {
+            if (T == u8) return self;
+            return .{
+                .r = std.math.clamp(self.r, 0, 1),
+                .g = std.math.clamp(self.g, 0, 1),
+                .b = std.math.clamp(self.b, 0, 1),
+            };
         }
 
         /// Calculates the perceptual luminance using ITU-R BT.709 coefficients.
@@ -394,10 +419,13 @@ pub fn Rgb(comptime T: type) type {
                     },
                 },
                 else => switch (U) {
-                    u8 => .{
-                        .r = @round(255 * clamp(self.r, 0, 1)),
-                        .g = @round(255 * clamp(self.g, 0, 1)),
-                        .b = @round(255 * clamp(self.b, 0, 1)),
+                    u8 => blk: {
+                        const c = self.clamp();
+                        break :blk .{
+                            .r = @round(255 * c.r),
+                            .g = @round(255 * c.g),
+                            .b = @round(255 * c.b),
+                        };
                     },
                     else => .{
                         .r = @floatCast(self.r),
@@ -451,10 +479,11 @@ pub fn Rgba(comptime T: type) type {
 
         /// Converts RGBA to 32-bit hexadecimal representation (0xRRGGBBAA format).
         pub fn hex(self: Rgba(T)) u32 {
-            const r: u8 = if (T == u8) self.r else @round(clamp(self.r, 0, 1) * 255);
-            const g: u8 = if (T == u8) self.g else @round(clamp(self.g, 0, 1) * 255);
-            const b: u8 = if (T == u8) self.b else @round(clamp(self.b, 0, 1) * 255);
-            const a: u8 = if (T == u8) self.a else @round(clamp(self.a, 0, 1) * 255);
+            const c = self.clamp();
+            const r: u8 = if (T == u8) c.r else @round(c.r * 255);
+            const g: u8 = if (T == u8) c.g else @round(c.g * 255);
+            const b: u8 = if (T == u8) c.b else @round(c.b * 255);
+            const a: u8 = if (T == u8) c.a else @round(c.a * 255);
             return (@as(u32, r) << 24) | (@as(u32, g) << 16) | (@as(u32, b) << 8) | @as(u32, a);
         }
 
@@ -464,9 +493,20 @@ pub fn Rgba(comptime T: type) type {
             return .{ .r = max - self.r, .g = max - self.g, .b = max - self.b, .a = self.a };
         }
 
+        /// Clamps float channels (including alpha) to [0, 1]. No-op for `u8`.
+        pub fn clamp(self: Rgba(T)) Rgba(T) {
+            if (T == u8) return self;
+            return .{
+                .r = std.math.clamp(self.r, 0, 1),
+                .g = std.math.clamp(self.g, 0, 1),
+                .b = std.math.clamp(self.b, 0, 1),
+                .a = std.math.clamp(self.a, 0, 1),
+            };
+        }
+
         /// Returns a copy with alpha scaled by `alpha` in [0, 1].
         pub fn fade(self: Rgba(T), alpha: f32) Rgba(T) {
-            const scale = clamp(alpha, 0, 1);
+            const scale = std.math.clamp(alpha, 0, 1);
             if (T == u8) {
                 const new_a: u8 = @trunc(@as(f32, self.a) * scale);
                 return .{ .r = self.r, .g = self.g, .b = self.b, .a = new_a };
@@ -533,11 +573,14 @@ pub fn Rgba(comptime T: type) type {
                     },
                 },
                 else => switch (U) {
-                    u8 => .{
-                        .r = @round(255 * clamp(self.r, 0, 1)),
-                        .g = @round(255 * clamp(self.g, 0, 1)),
-                        .b = @round(255 * clamp(self.b, 0, 1)),
-                        .a = @round(255 * clamp(self.a, 0, 1)),
+                    u8 => blk: {
+                        const c = self.clamp();
+                        break :blk .{
+                            .r = @round(255 * c.r),
+                            .g = @round(255 * c.g),
+                            .b = @round(255 * c.b),
+                            .a = @round(255 * c.a),
+                        };
                     },
                     else => .{
                         .r = @floatCast(self.r),
@@ -591,7 +634,7 @@ pub fn Gray(comptime T: type) type {
                     else => .{ .y = @as(U, self.y) / 255 },
                 },
                 else => switch (U) {
-                    u8 => .{ .y = @round(255 * clamp(self.y, 0, 1)) },
+                    u8 => .{ .y = @round(255 * self.clamp().y) },
                     else => .{ .y = @floatCast(self.y) },
                 },
             };
@@ -601,6 +644,12 @@ pub fn Gray(comptime T: type) type {
         pub fn invert(self: Gray(T)) Gray(T) {
             const max = if (T == u8) 255 else 1.0;
             return .{ .y = max - self.y };
+        }
+
+        /// Clamps float luminance to [0, 1]. No-op for `u8`.
+        pub fn clamp(self: Gray(T)) Gray(T) {
+            if (T == u8) return self;
+            return .{ .y = std.math.clamp(self.y, 0, 1) };
         }
     };
 }
@@ -1274,17 +1323,18 @@ fn cmykToRgb(comptime T: type, cmyk: Cmyk(T)) Rgb(T) {
 /// Converts RGB to HSV.
 fn rgbToHsv(comptime T: type, rgb: Rgb(T)) Hsv(T) {
     comptime assert(@typeInfo(T) == .float);
-    const min = @min(rgb.r, @min(rgb.g, rgb.b));
-    const max = @max(rgb.r, @max(rgb.g, rgb.b));
+    const c = rgb.clamp();
+    const min = @min(c.r, @min(c.g, c.b));
+    const max = @max(c.r, @max(c.g, c.b));
     const delta = max - min;
 
     const h: T = if (delta == 0) 0 else blk: {
-        if (max == rgb.r) {
-            break :blk (rgb.g - rgb.b) / delta * 60;
-        } else if (max == rgb.g) {
-            break :blk 120 + (rgb.b - rgb.r) / delta * 60;
+        if (max == c.r) {
+            break :blk (c.g - c.b) / delta * 60;
+        } else if (max == c.g) {
+            break :blk 120 + (c.b - c.r) / delta * 60;
         } else {
-            break :blk 240 + (rgb.r - rgb.g) / delta * 60;
+            break :blk 240 + (c.r - c.g) / delta * 60;
         }
     };
 
@@ -1337,17 +1387,18 @@ fn hslToRgb(comptime T: type, hsl: Hsl(T)) Rgb(T) {
 /// Converts RGB to HSL.
 fn rgbToHsl(comptime T: type, rgb: Rgb(T)) Hsl(T) {
     comptime assert(@typeInfo(T) == .float);
-    const min = @min(rgb.r, @min(rgb.g, rgb.b));
-    const max = @max(rgb.r, @max(rgb.g, rgb.b));
+    const c = rgb.clamp();
+    const min = @min(c.r, @min(c.g, c.b));
+    const max = @max(c.r, @max(c.g, c.b));
     const delta = max - min;
 
     const hue = if (delta == 0) 0 else blk: {
-        if (max == rgb.r) {
-            break :blk (rgb.g - rgb.b) / delta;
-        } else if (max == rgb.g) {
-            break :blk 2 + (rgb.b - rgb.r) / delta;
+        if (max == c.r) {
+            break :blk (c.g - c.b) / delta;
+        } else if (max == c.g) {
+            break :blk 2 + (c.b - c.r) / delta;
         } else {
-            break :blk 4 + (rgb.r - rgb.g) / delta;
+            break :blk 4 + (c.r - c.g) / delta;
         }
     };
 
@@ -1427,22 +1478,34 @@ fn hslToHsv(comptime T: type, hsl: Hsl(T)) Hsv(T) {
     };
 }
 
-/// Converts linear RGB component to sRGB gamma.
+/// Converts linear RGB component to sRGB gamma (extended-range sign-preserving).
 fn linearToGamma(comptime T: type, c: T) T {
     comptime assert(@typeInfo(T) == .float);
-    return if (c > srgb_linear_threshold)
-        srgb_gamma_scale * pow(T, c, 1.0 / srgb_gamma_exponent) - srgb_gamma_offset
+    const abs_c = @abs(c);
+    const encoded = if (abs_c > srgb_linear_threshold)
+        srgb_gamma_scale * pow(T, abs_c, 1.0 / srgb_gamma_exponent) - srgb_gamma_offset
     else
-        c * srgb_linear_slope;
+        abs_c * srgb_linear_slope;
+    return std.math.copysign(encoded, c);
 }
 
-/// Converts sRGB gamma component to linear RGB.
+/// Converts sRGB gamma component to linear RGB (extended-range sign-preserving).
 fn gammaToLinear(comptime T: type, c: T) T {
     comptime assert(@typeInfo(T) == .float);
-    return if (c > srgb_gamma_threshold)
-        pow(T, (c + srgb_gamma_offset) / srgb_gamma_scale, srgb_gamma_exponent)
+    const abs_c = @abs(c);
+    const linear = if (abs_c > srgb_gamma_threshold)
+        pow(T, (abs_c + srgb_gamma_offset) / srgb_gamma_scale, srgb_gamma_exponent)
     else
-        c / srgb_linear_slope;
+        abs_c / srgb_linear_slope;
+    return std.math.copysign(linear, c);
+}
+
+fn mat3Mul(comptime T: type, comptime m: [3][3]f64, a: T, b: T, c: T) [3]T {
+    return .{
+        @as(T, @floatCast(m[0][0])) * a + @as(T, @floatCast(m[0][1])) * b + @as(T, @floatCast(m[0][2])) * c,
+        @as(T, @floatCast(m[1][0])) * a + @as(T, @floatCast(m[1][1])) * b + @as(T, @floatCast(m[1][2])) * c,
+        @as(T, @floatCast(m[2][0])) * a + @as(T, @floatCast(m[2][1])) * b + @as(T, @floatCast(m[2][2])) * c,
+    };
 }
 
 /// Converts RGB to XYZ.
@@ -1451,31 +1514,30 @@ fn rgbToXyz(comptime T: type, rgb: Rgb(T)) Xyz(T) {
     const r = gammaToLinear(T, rgb.r);
     const g = gammaToLinear(T, rgb.g);
     const b = gammaToLinear(T, rgb.b);
+    const xyz = mat3Mul(T, srgb_to_xyz, r, g, b);
 
     return .{
-        .x = (r * 0.4124 + g * 0.3576 + b * 0.1805) * 100,
-        .y = (r * 0.2126 + g * 0.7152 + b * 0.0722) * 100,
-        .z = (r * 0.0193 + g * 0.1192 + b * 0.9505) * 100,
+        .x = xyz[0] * 100,
+        .y = xyz[1] * 100,
+        .z = xyz[2] * 100,
     };
 }
 
-/// Converts XYZ to RGB.
+/// Converts XYZ to RGB (unclamped for float types; clamp occurs on integer conversion).
 fn xyzToRgb(comptime T: type, xyz: Xyz(T)) Rgb(T) {
     comptime assert(@typeInfo(T) == .float);
-    const r = (xyz.x * 3.2406 + xyz.y * -1.5372 + xyz.z * -0.4986) / 100;
-    const g = (xyz.x * -0.9689 + xyz.y * 1.8758 + xyz.z * 0.0415) / 100;
-    const b = (xyz.x * 0.0557 + xyz.y * -0.2040 + xyz.z * 1.0570) / 100;
+    const linear = mat3Mul(T, xyz_to_srgb, xyz.x / 100, xyz.y / 100, xyz.z / 100);
 
     return .{
-        .r = clamp(linearToGamma(T, r), 0, 1),
-        .g = clamp(linearToGamma(T, g), 0, 1),
-        .b = clamp(linearToGamma(T, b), 0, 1),
+        .r = linearToGamma(T, linear[0]),
+        .g = linearToGamma(T, linear[1]),
+        .b = linearToGamma(T, linear[2]),
     };
 }
 
 /// CIELAB forward nonlinearity f(t) used by xyzToLab.
 fn labForward(comptime T: type, t: T) T {
-    return if (t > lab_epsilon) pow(T, t, 1.0 / 3.0) else lab_kappa_div_116 * t + lab_delta;
+    return if (t > lab_epsilon) std.math.cbrt(t) else lab_kappa_div_116 * t + lab_delta;
 }
 
 /// Converts XYZ to Lab.
@@ -1622,9 +1684,10 @@ fn oklchToOklab(comptime T: type, oklch: Oklch(T)) Oklab(T) {
 /// Converts XYZ to XYB.
 fn xyzToXyb(comptime T: type, xyz: Xyz(T)) Xyb(T) {
     comptime assert(@typeInfo(T) == .float);
-    const r = (xyz.x * 3.2406 + xyz.y * -1.5372 + xyz.z * -0.4986) / 100;
-    const g = (xyz.x * -0.9689 + xyz.y * 1.8758 + xyz.z * 0.0415) / 100;
-    const b = (xyz.x * 0.0557 + xyz.y * -0.2040 + xyz.z * 1.0570) / 100;
+    const linear = mat3Mul(T, xyz_to_srgb, xyz.x / 100, xyz.y / 100, xyz.z / 100);
+    const r = linear[0];
+    const g = linear[1];
+    const b = linear[2];
 
     const l = @max(0, 0.30 * r + 0.622 * g + 0.078 * b + xyb_bias);
     const m = @max(0, 0.23 * r + 0.692 * g + 0.078 * b + xyb_bias);
@@ -1660,10 +1723,11 @@ fn xybToXyz(comptime T: type, xyb: Xyb(T)) Xyz(T) {
     const g = -3.254147380392157 * l + 4.418770392156863 * m - 0.16462299647058826 * s;
     const b = -3.6588512862745097 * l + 2.7129230470588235 * m + 1.9459282392156863 * s;
 
+    const xyz = mat3Mul(T, srgb_to_xyz, r, g, b);
     return .{
-        .x = (r * 0.4124 + g * 0.3576 + b * 0.1805) * 100,
-        .y = (r * 0.2126 + g * 0.7152 + b * 0.0722) * 100,
-        .z = (r * 0.0193 + g * 0.1192 + b * 0.9505) * 100,
+        .x = xyz[0] * 100,
+        .y = xyz[1] * 100,
+        .z = xyz[2] * 100,
     };
 }
 
@@ -1709,9 +1773,9 @@ fn xybToRgb(comptime T: type, xyb: Xyb(T)) Rgb(T) {
     const b = -3.6588512862745097 * l + 2.7129230470588235 * m + 1.9459282392156863 * s;
 
     return .{
-        .r = clamp(linearToGamma(T, r), 0, 1),
-        .g = clamp(linearToGamma(T, g), 0, 1),
-        .b = clamp(linearToGamma(T, b), 0, 1),
+        .r = linearToGamma(T, r),
+        .g = linearToGamma(T, g),
+        .b = linearToGamma(T, b),
     };
 }
 
@@ -1729,7 +1793,13 @@ fn testRoundTripConversion(from: Rgb(u8), to: anytype) !void {
     const target_space = comptime ColorSpace.tag(Dest);
 
     const converted = from.as(f64).to(target_space).as(T);
-    try expectEqualDeep(converted, to);
+    if (@typeInfo(T) == .float) {
+        inline for (comptime structFields(Dest)) |field| {
+            try expectApproxEqAbs(@field(to, field.name), @field(converted, field.name), 1e-12);
+        }
+    } else {
+        try expectEqualDeep(to, converted);
+    }
 
     const Source = @TypeOf(from);
     const U = switch (@typeInfo(Source)) {
@@ -1738,7 +1808,7 @@ fn testRoundTripConversion(from: Rgb(u8), to: anytype) !void {
     };
 
     const recovered = converted.as(f64).to(ColorSpace.tag(Source)).as(U);
-    try expectEqualDeep(recovered, from);
+    try expectEqualDeep(from, recovered);
 }
 
 test "Rgb.to: grayscale" {
@@ -1830,52 +1900,52 @@ test "Rgb.to: primary colors" {
     // red: 0xff0000
     try testRoundTripConversion(.{ .r = 255, .g = 0, .b = 0 }, Hsl(f64){ .h = 0, .s = 100, .l = 50 });
     try testRoundTripConversion(.{ .r = 255, .g = 0, .b = 0 }, Hsv(f64){ .h = 0, .s = 100, .v = 100 });
-    try testRoundTripConversion(.{ .r = 255, .g = 0, .b = 0 }, Lab(f64){ .l = 53.23288178584245, .a = 80.10930952982204, .b = 67.22006831026425 });
+    try testRoundTripConversion(.{ .r = 255, .g = 0, .b = 0 }, Lab(f64){ .l = 53.23711559542936, .a = 80.09011352310385, .b = 67.20326351172213 });
     // green: 0x00ff00
     try testRoundTripConversion(.{ .r = 0, .g = 255, .b = 0 }, Hsl(f64){ .h = 120, .s = 100, .l = 50 });
     try testRoundTripConversion(.{ .r = 0, .g = 255, .b = 0 }, Hsv(f64){ .h = 120, .s = 100, .v = 100 });
-    try testRoundTripConversion(.{ .r = 0, .g = 255, .b = 0 }, Lab(f64){ .l = 87.73703347354422, .a = -86.1846364976253, .b = 83.18116474777855 });
+    try testRoundTripConversion(.{ .r = 0, .g = 255, .b = 0 }, Lab(f64){ .l = 87.73551910966, .a = -86.181596890399, .b = 83.18662027363 });
     // blue: 0x0000ff
     try testRoundTripConversion(.{ .r = 0, .g = 0, .b = 255 }, Hsl(f64){ .h = 240, .s = 100, .l = 50 });
     try testRoundTripConversion(.{ .r = 0, .g = 0, .b = 255 }, Hsv(f64){ .h = 240, .s = 100, .v = 100 });
-    try testRoundTripConversion(.{ .r = 0, .g = 0, .b = 255 }, Lab(f64){ .l = 32.302586667249486, .a = 79.19666178930935, .b = -107.86368104495168 });
+    try testRoundTripConversion(.{ .r = 0, .g = 0, .b = 255 }, Lab(f64){ .l = 32.30087290398019, .a = 79.19527030740409, .b = -107.85546553974264 });
 }
 
 test "Rgb.to: secondary colors" {
     // cyan: 0x00ffff
     try testRoundTripConversion(.{ .r = 0, .g = 255, .b = 255 }, Hsl(f64){ .h = 180, .s = 100, .l = 50 });
     try testRoundTripConversion(.{ .r = 0, .g = 255, .b = 255 }, Hsv(f64){ .h = 180, .s = 100, .v = 100 });
-    try testRoundTripConversion(.{ .r = 0, .g = 255, .b = 255 }, Lab(f64){ .l = 91.11652110946342, .a = -48.079618466228716, .b = -14.138127754846131 });
+    try testRoundTripConversion(.{ .r = 0, .g = 255, .b = 255 }, Lab(f64){ .l = 91.11475231670536, .a = -48.07888838697738, .b = -14.128985262449456 });
     // magenta: 0xff00ff
     try testRoundTripConversion(.{ .r = 255, .g = 0, .b = 255 }, Hsl(f64){ .h = 300, .s = 100, .l = 50 });
     try testRoundTripConversion(.{ .r = 255, .g = 0, .b = 255 }, Hsv(f64){ .h = 300, .s = 100, .v = 100 });
-    try testRoundTripConversion(.{ .r = 255, .g = 0, .b = 255 }, Lab(f64){ .l = 60.319933664076004, .a = 98.25421868616108, .b = -60.84298422386232 });
+    try testRoundTripConversion(.{ .r = 255, .g = 0, .b = 255 }, Lab(f64){ .l = 60.32273135455138, .a = 98.23744381318438, .b = -60.828910231043935 });
     // yellow: 0xffff00
     try testRoundTripConversion(.{ .r = 255, .g = 255, .b = 0 }, Hsl(f64){ .h = 60, .s = 100, .l = 50 });
     try testRoundTripConversion(.{ .r = 255, .g = 255, .b = 0 }, Hsv(f64){ .h = 60, .s = 100, .v = 100 });
-    try testRoundTripConversion(.{ .r = 255, .g = 255, .b = 0 }, Lab(f64){ .l = 97.13824698129729, .a = -21.555908334832285, .b = 94.48248544644461 });
+    try testRoundTripConversion(.{ .r = 255, .g = 255, .b = 0 }, Lab(f64){ .l = 97.138559341797, .a = -21.559970814535145, .b = 94.48384001557015 });
 }
 
 test "Rgb.to: complementary colors" {
     // orange: 0xff8800
     try testRoundTripConversion(.{ .r = 255, .g = 136, .b = 0 }, Hsl(f64){ .h = 32, .s = 100, .l = 50 });
     try testRoundTripConversion(.{ .r = 255, .g = 136, .b = 0 }, Hsv(f64){ .h = 32, .s = 100, .v = 100 });
-    try testRoundTripConversion(.{ .r = 255, .g = 136, .b = 0 }, Lab(f64){ .l = 68.65577208167872, .a = 38.85052375564019, .b = 74.99022544139406 });
+    try testRoundTripConversion(.{ .r = 255, .g = 136, .b = 0 }, Lab(f64){ .l = 68.65804401988937, .a = 38.839212340679275, .b = 74.98473247126154 });
     // purple: 0x800080
     try testRoundTripConversion(.{ .r = 128, .g = 0, .b = 128 }, Hsl(f64){ .h = 300, .s = 100, .l = 25.098039215686274 });
     try testRoundTripConversion(.{ .r = 128, .g = 0, .b = 128 }, Hsv(f64){ .h = 300, .s = 100, .v = 50.19607843137255 });
-    try testRoundTripConversion(.{ .r = 128, .g = 0, .b = 128 }, Lab(f64){ .l = 29.782100092098077, .a = 58.93983731904206, .b = -36.49792996282386 });
+    try testRoundTripConversion(.{ .r = 128, .g = 0, .b = 128 }, Lab(f64){ .l = 29.78377834493743, .a = 58.929774562475224, .b = -36.48948738541353 });
 }
 
 test "Rgb.to: neutral colors" {
     // white: 0xffffff
     try testRoundTripConversion(.{ .r = 255, .g = 255, .b = 255 }, Hsl(f64){ .h = 0, .s = 0, .l = 100 });
     try testRoundTripConversion(.{ .r = 255, .g = 255, .b = 255 }, Hsv(f64){ .h = 0, .s = 0, .v = 100 });
-    try testRoundTripConversion(.{ .r = 255, .g = 255, .b = 255 }, Lab(f64){ .l = 100, .a = 0.00526049995830391, .b = -0.010408184525267927 });
+    try testRoundTripConversion(.{ .r = 255, .g = 255, .b = 255 }, Lab(f64){ .l = 100, .a = 0, .b = 0 });
     // gray: 0x808080
     try testRoundTripConversion(.{ .r = 128, .g = 128, .b = 128 }, Hsl(f64){ .h = 0, .s = 0, .l = 50.19607843137255 });
     try testRoundTripConversion(.{ .r = 128, .g = 128, .b = 128 }, Hsv(f64){ .h = 0, .s = 0, .v = 50.19607843137255 });
-    try testRoundTripConversion(.{ .r = 128, .g = 128, .b = 128 }, Lab(f64){ .l = 53.58501345216902, .a = 0.003155620347972121, .b = -0.006243566036268078 });
+    try testRoundTripConversion(.{ .r = 128, .g = 128, .b = 128 }, Lab(f64){ .l = 53.58501345216902, .a = 0, .b = 0 });
     // black: 0x000000
     try testRoundTripConversion(.{ .r = 0, .g = 0, .b = 0 }, Hsl(f64){ .h = 0, .s = 0, .l = 0 });
     try testRoundTripConversion(.{ .r = 0, .g = 0, .b = 0 }, Hsv(f64){ .h = 0, .s = 0, .v = 0 });
@@ -1886,30 +1956,30 @@ test "Rgb.to: pastel colors" {
     // pale_pink: 0xffd3ba
     try testRoundTripConversion(.{ .r = 255, .g = 211, .b = 186 }, Hsl(f64){ .h = 21.739130434782602, .s = 100, .l = 86.47058823529412 });
     try testRoundTripConversion(.{ .r = 255, .g = 211, .b = 186 }, Hsv(f64){ .h = 21.739130434782602, .s = 27.058823529411768, .v = 100 });
-    try testRoundTripConversion(.{ .r = 255, .g = 211, .b = 186 }, Lab(f64){ .l = 87.67593388241974, .a = 11.843797404960165, .b = 18.16236917854479 });
+    try testRoundTripConversion(.{ .r = 255, .g = 211, .b = 186 }, Lab(f64){ .l = 87.67665172121391, .a = 11.836959924994005, .b = 18.170699346297624 });
     // mint_green: 0x96fa96
     try testRoundTripConversion(.{ .r = 150, .g = 250, .b = 150 }, Hsl(f64){ .h = 120, .s = 90.90909090909089, .l = 78.43137254901961 });
     try testRoundTripConversion(.{ .r = 150, .g = 250, .b = 150 }, Hsv(f64){ .h = 120, .s = 40, .v = 98.0392156862745 });
-    try testRoundTripConversion(.{ .r = 150, .g = 250, .b = 150 }, Lab(f64){ .l = 90.34795996024553, .a = -48.75545372512652, .b = 38.96689290268498 });
+    try testRoundTripConversion(.{ .r = 150, .g = 250, .b = 150 }, Lab(f64){ .l = 90.34702194751733, .a = -48.75556377885027, .b = 38.97367202491176 });
     // sky_blue: #8ad1ed
     try testRoundTripConversion(.{ .r = 138, .g = 209, .b = 237 }, Hsl(f64){ .h = 196.96969696969697, .s = 73.33333333333336, .l = 73.52941176470588 });
     try testRoundTripConversion(.{ .r = 138, .g = 209, .b = 237 }, Hsv(f64){ .h = 196.96969696969697, .s = 41.77215189873419, .v = 92.94117647058823 });
-    try testRoundTripConversion(.{ .r = 138, .g = 209, .b = 237 }, Lab(f64){ .l = 80.24627015828005, .a = -15.11865203941365, .b = -20.767024460106565 });
+    try testRoundTripConversion(.{ .r = 138, .g = 209, .b = 237 }, Lab(f64){ .l = 80.24533974568027, .a = -15.120513504704391, .b = -20.757841696322533 });
 }
 
 test "Rgb.to: vivid colors" {
     // hot_pink: #ff66b3
     try testRoundTripConversion(.{ .r = 255, .g = 102, .b = 179 }, Hsl(f64){ .h = 329.80392156862746, .s = 99.99999999999997, .l = 70 });
     try testRoundTripConversion(.{ .r = 255, .g = 102, .b = 179 }, Hsv(f64){ .h = 329.80392156862746, .s = 60, .v = 100 });
-    try testRoundTripConversion(.{ .r = 255, .g = 102, .b = 179 }, Lab(f64){ .l = 64.9763931162809, .a = 65.40669278373645, .b = -10.847761988977656 });
+    try testRoundTripConversion(.{ .r = 255, .g = 102, .b = 179 }, Lab(f64){ .l = 64.97888299079604, .a = 65.39291632184147, .b = -10.837806282060015 });
     // lime_green:#31cc31
     try testRoundTripConversion(.{ .r = 49, .g = 204, .b = 49 }, Hsl(f64){ .h = 120, .s = 61.26482213438735, .l = 49.6078431372549 });
     try testRoundTripConversion(.{ .r = 49, .g = 204, .b = 49 }, Hsv(f64){ .h = 120, .s = 75.98039215686275, .v = 80 });
-    try testRoundTripConversion(.{ .r = 49, .g = 204, .b = 49 }, Lab(f64){ .l = 72.26888334336961, .a = -67.03378336285304, .b = 61.425460443480894 });
+    try testRoundTripConversion(.{ .r = 49, .g = 204, .b = 49 }, Lab(f64){ .l = 72.26768460854106, .a = -67.03167857171138, .b = 61.43008313446765 });
     // electric_blue: #80dfff
     try testRoundTripConversion(.{ .r = 128, .g = 223, .b = 255 }, Hsl(f64){ .h = 195.11811023622047, .s = 100, .l = 75.09803921568627 });
     try testRoundTripConversion(.{ .r = 128, .g = 223, .b = 255 }, Hsv(f64){ .h = 195.11811023622047, .s = 49.80392156862745, .v = 100 });
-    try testRoundTripConversion(.{ .r = 128, .g = 223, .b = 255 }, Lab(f64){ .l = 84.26919487615707, .a = -19.773688316136685, .b = -24.252061008370738 });
+    try testRoundTripConversion(.{ .r = 128, .g = 223, .b = 255 }, Lab(f64){ .l = 84.26803682964486, .a = -19.77510316090736, .b = -24.2425176559802 });
 }
 
 test "Rgb.format: colored output" {
@@ -2109,4 +2179,70 @@ test "convertColor: clamps out-of-range inputs" {
     try expectEqual(rgb_u8.r, 255);
     try expectEqual(rgb_u8.g, 0);
     try expectEqual(rgb_u8.b, 128);
+}
+
+test "Rgb.to: f64 round-trip precision" {
+    const samples = [_]Rgb(f64){
+        .{ .r = 0, .g = 0, .b = 0 },
+        .{ .r = 1, .g = 1, .b = 1 },
+        .{ .r = 0.5, .g = 0.5, .b = 0.5 },
+        .{ .r = 0.25, .g = 0.75, .b = 0.1 },
+        .{ .r = 0.01, .g = 0.02, .b = 0.03 },
+    };
+    for (samples) |rgb| {
+        inline for (.{ .xyz, .lab, .lch }) |space| {
+            const back = rgb.to(space).to(.rgb);
+            try expectApproxEqAbs(rgb.r, back.r, 1e-12);
+            try expectApproxEqAbs(rgb.g, back.g, 1e-12);
+            try expectApproxEqAbs(rgb.b, back.b, 1e-12);
+        }
+    }
+}
+
+test "Lab.to: preserves out-of-gamut float Rgb and clamps on u8" {
+    // Saturated green in Lab that falls outside the sRGB gamut (negative R).
+    const wide = Lab(f64){ .l = 70, .a = -100, .b = 60 };
+    const rgb_f = wide.to(.rgb);
+    try expect(rgb_f.r < 0);
+
+    // Float round-trip recovers the original Lab color without clipping.
+    const back = rgb_f.to(.lab);
+    try expectApproxEqAbs(wide.l, back.l, 1e-10);
+    try expectApproxEqAbs(wide.a, back.a, 1e-10);
+    try expectApproxEqAbs(wide.b, back.b, 1e-10);
+
+    // Converting to u8 still clamps to [0, 255].
+    const rgb_u8 = rgb_f.as(u8);
+    try expectEqual(@as(u8, 0), rgb_u8.r);
+
+    // Converting to HSL/HSV clamps out-of-gamut RGB cleanly.
+    const hsl = wide.to(.hsl);
+    try expect(hsl.s >= 0 and hsl.s <= 100);
+    try expect(hsl.l >= 0 and hsl.l <= 100);
+    const hsv = wide.to(.hsv);
+    try expect(hsv.s >= 0 and hsv.s <= 100);
+    try expect(hsv.v >= 0 and hsv.v <= 100);
+}
+
+test "Rgb.clamp: clamps float channels to [0, 1]" {
+    try expectEqualDeep(
+        Rgb(f32){ .r = 0, .g = 0.5, .b = 1 },
+        (Rgb(f32){ .r = -0.25, .g = 0.5, .b = 1.5 }).clamp(),
+    );
+    try expectEqualDeep(
+        Rgb(u8){ .r = 10, .g = 20, .b = 30 },
+        (Rgb(u8){ .r = 10, .g = 20, .b = 30 }).clamp(),
+    );
+    try expectEqualDeep(
+        Rgba(f64){ .r = 0, .g = 0.5, .b = 1, .a = 1 },
+        (Rgba(f64){ .r = -0.1, .g = 0.5, .b = 1.2, .a = 2.0 }).clamp(),
+    );
+    try expectEqualDeep(
+        Gray(f32){ .y = 0 },
+        (Gray(f32){ .y = -0.5 }).clamp(),
+    );
+    try expectEqualDeep(
+        Gray(f32){ .y = 1 },
+        (Gray(f32){ .y = 1.5 }).clamp(),
+    );
 }
