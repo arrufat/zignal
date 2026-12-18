@@ -97,7 +97,9 @@ pub fn chineseWhispers(
 
     var prng: std.Random.DefaultPrng = .init(options.seed);
     const rand = prng.random();
-    for (0..@as(u64, n) * options.iterations) |_| {
+    // u64 count: `n * iterations` can exceed a 32-bit usize.
+    var steps = @as(u64, n) * options.iterations;
+    while (steps > 0) : (steps -= 1) {
         const idx = rand.uintLessThan(u32, n);
 
         var num_touched: u32 = 0;
