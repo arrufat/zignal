@@ -2,7 +2,7 @@
     .name = .zignal,
     .version = "0.12.0-dev",
     .fingerprint = 0x5303c43db377b63a,
-    .minimum_zig_version = "0.17.1",
+    .minimum_zig_version = "0.18.0-dev.1829+2d368e17e",
     .dependencies = .{},
     .paths = .{
         "build.zig",

@@ -1046,7 +1046,8 @@ fn SeparablePass(comptime SrcT: type, comptime DstT: type, comptime AccumIntT: t
 
                     while (e < e_end) : (e += channels) {
                         const first: Lane = @as(@Vector(channels, SrcT), src.data[src_offset + e - tap ..][0..channels].*);
-                        const out: Lane = @as(Lane, @splat(k)) * sum + @as(Lane, @splat(residual)) * first;
+                        // Wrapping ops: the checked `@Vector(1, i32)` multiply crashes LLVM 23 on wasm32 simd128 (llvm/llvm-project#254122); exact, never overflows.
+                        const out: Lane = @as(Lane, @splat(k)) *% sum +% @as(Lane, @splat(residual)) *% first;
                         inline for (0..channels) |ch| dst_row[e + ch] = store(out[ch]);
                         if (e + channels < e_end) {
                             const next: @Vector(channels, SrcT) = src.data[src_offset + e - tap + window ..][0..channels].*;

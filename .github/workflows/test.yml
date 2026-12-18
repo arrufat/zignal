@@ -48,7 +48,7 @@ jobs:
       - name: Grab Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.1
+          version: 0.18.0-dev.1829+2d368e17e
 
       - name: Tests Debug
         run: |
@@ -74,3 +74,24 @@ jobs:
       - name: WebAssembly modules
         run: |
           zig build check -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall
+
+      # Debug keeps the overflow checks the ReleaseSmall check above drops (llvm#254122 crashes only on those).
+      - name: WebAssembly examples Debug
+        run: |
+          cd examples
+          zig build -Dtarget=wasm32-freestanding
+
+      # Passes while the compiler still crashes on the repro; fails once a Zig bump ships the fix.
+      - name: Compiler bug llvm#254122
+        run: |
+          status=0
+          zig build-obj -target wasm32-freestanding -mcpu baseline+simd128 -ODebug \
+            .github/compiler-bugs/llvm-254122.zig -femit-bin="$RUNNER_TEMP/llvm-254122.o" || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "::error::llvm#254122 is fixed in this Zig: drop the *% workaround in horizontalBoxRows (src/image/convolution.zig) and .github/compiler-bugs/llvm-254122.zig"
+            exit 1
+          elif [ "$status" -lt 128 ]; then
+            echo "::error::the llvm#254122 repro failed to compile (exit $status) instead of crashing; update it"
+            exit 1
+          fi
+          echo "Still crashes (exit $status); the workaround is needed."

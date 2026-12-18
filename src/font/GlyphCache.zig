@@ -37,7 +37,7 @@ pub const Mask = struct {
 /// Subpixel phases per axis a mask is rendered at.
 pub const phases = 4;
 
-pub const MaskKey = packed struct(u64) {
+pub const MaskKey = bitpack struct(u64) {
     /// Bit pattern of the f32 scale.
     scale_bits: u32,
     gid: u16,

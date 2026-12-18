@@ -2,12 +2,12 @@
     .name = .zignal_python,
     .version = "0.12.0-dev",
     .fingerprint = 0x80321d97e92fe2f8,
-    .minimum_zig_version = "0.17.1",
+    .minimum_zig_version = "0.18.0-dev.1829+2d368e17e",
     .dependencies = .{
         .zignal = .{ .path = "../.." },
         .translate_c = .{
-            .url = "git+https://codeberg.org/ziglang/translate-c#875969d3493e245e01bf5d7860f792d8f3eb9ef5",
-            .hash = "translate_c-0.0.0-Q_BUWoFOBwAhz77Zd15HCVuhTKzdUKc94kezmCeJ7IC_",
+            .url = "git+https://codeberg.org/ziglang/translate-c#97e75c54c6a70c7edd0f80ed138c7501f7e6bfdb",
+            .hash = "translate_c-3.0.0-dev.5-Q_BUWrNrBwAUdJRx9GiviM-EpTLd5J3WfRCBdKTnevvD",
         },
     },
     .paths = .{

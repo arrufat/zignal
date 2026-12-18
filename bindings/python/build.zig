@@ -26,7 +26,7 @@ pub fn build(b: *std.Build) void {
         stubs_step.dependOn(&fail.step);
         return;
     }
-    const translator: Translator = .init(translate_c, .{
+    const translator: Translator = .init(b, translate_c, .{
         .c_source_file = b.path("src/c.h"),
         .target = target,
         .optimize = optimize,

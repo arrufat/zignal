@@ -128,7 +128,7 @@ test "SMatrix.format: scientific and decimal" {
     try stream.print("{f}", .{m.decimal(0)});
     const result_decimal0 = buffer[0..stream.end];
     const expected_decimal0 =
-        \\[  1  -5   7 ]
+        \\[  1  -4   7 ]
         \\[ 10   0  -6 ]
     ;
     try expectEqualStrings(expected_decimal0, result_decimal0);

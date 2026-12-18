@@ -24,7 +24,7 @@ jobs:
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.1
+          version: 0.18.0-dev.1829+2d368e17e
 
       - name: Build Zig docs
         run: zig build docs
@@ -58,7 +58,7 @@ jobs:
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.1
+          version: 0.18.0-dev.1829+2d368e17e
 
       - name: Install uv
         uses: astral-sh/setup-uv@v2
