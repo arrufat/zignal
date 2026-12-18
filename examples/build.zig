@@ -100,7 +100,7 @@ pub fn build(b: *std.Build) void {
         .check = true,
     });
     fmt_step.dependOn(&fmt.step);
-    b.default_step.dependOn(fmt_step);
+    b.package.default_step.dependOn(fmt_step);
 }
 
 fn buildWasm(

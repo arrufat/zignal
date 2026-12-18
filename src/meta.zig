@@ -43,7 +43,7 @@ pub fn isScalar(comptime T: type) bool {
 /// Useful for determining memory layout and conversion strategies.
 pub fn isPacked(comptime T: type) bool {
     const type_info = @typeInfo(T);
-    return type_info == .@"struct" and type_info.@"struct".layout == .@"packed";
+    return type_info == .@"struct" and type_info.@"struct".layout == .@"bitpack";
 }
 
 /// Strips all type names to their unqualified base names.

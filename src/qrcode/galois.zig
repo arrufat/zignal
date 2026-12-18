@@ -6,7 +6,7 @@ const assert = std.debug.assert;
 /// Number of non-zero field elements.
 const order = 255;
 
-const tables = blk: {
+const tables: struct { exp: [2 * order]u8, log: [256]u8 } = blk: {
     @setEvalBranchQuota(10_000);
     // exp is doubled so mul can index exp[log a + log b] without a modulo.
     var exp: [2 * order]u8 = undefined;

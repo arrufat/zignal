@@ -92,8 +92,8 @@ pub fn build(b: *Build) void {
     });
     fmt_step.dependOn(&fmt.step);
 
-    b.default_step.dependOn(docs_step);
-    b.default_step.dependOn(fmt_step);
+    b.package.default_step.dependOn(docs_step);
+    b.package.default_step.dependOn(fmt_step);
 
     // The bindings are their own package (bindings/python) so only they pull in translate-c.
     const python_step = b.step("python", "Build the Python bindings and type stubs");
@@ -166,7 +166,7 @@ fn runCapture(b: *std.Build, argv: []const []const u8) ?[]const u8 {
 /// Run a git command in the repo root and return its trimmed stdout, or null on
 /// failure (git missing, non-zero exit — e.g. not on a tag, not a repo).
 fn runGit(b: *std.Build, args: []const []const u8) ?[]const u8 {
-    const dir = b.root.root_dir.path orelse ".";
+    const dir = b.package.root.root_dir.path orelse ".";
     const full_args = std.mem.concat(b.allocator, []const u8, &.{ &.{ "git", "-C", dir }, args }) catch return null;
     defer b.allocator.free(full_args);
     return runCapture(b, full_args);

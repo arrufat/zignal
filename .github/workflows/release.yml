@@ -18,7 +18,7 @@ jobs:
       - name: Setup Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.1
+          version: 0.18.0-dev.1829+2d368e17e
 
       - name: Unit tests
         run: zig build test
@@ -58,7 +58,7 @@ jobs:
       - name: Setup Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.1
+          version: 0.18.0-dev.1829+2d368e17e
           cache-key: ${{ matrix.target }}
 
       - name: Build ${{ matrix.platform }}
