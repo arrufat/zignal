@@ -96,7 +96,7 @@ fn font_load(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
         return null;
     }
 
-    const font = Font.loadFace(python.io, allocator, path, @intCast(params.face)) catch |err| {
+    const font = python.withoutGil(Font.loadFace, .{ python.io, allocator, path, @as(u32, @intCast(params.face)) }) catch |err| {
         python.setErrorWithPath(err, path);
         return null;
     };
@@ -130,7 +130,7 @@ fn font_save(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
     const path = std.mem.span(params.path);
 
     switch (font.*) {
-        .bitmap => |b| b.save(python.io, allocator, path) catch |err| {
+        .bitmap => |b| python.withoutGil(@TypeOf(b).save, .{ b, python.io, allocator, path }) catch |err| {
             python.setErrorWithPath(err, path);
             return null;
         },

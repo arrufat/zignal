@@ -193,11 +193,15 @@ fn qrcode_encode(self: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
     const module_size = python.validatePositive(u32, params.module_size, "module_size") catch return null;
     const quiet_zone = python.validateNonNegative(u32, params.quiet_zone, "quiet_zone") catch return null;
 
-    const img = qrcode.encode(allocator, payload, .{
-        .ec_level = ec_level,
-        .version = version,
-        .module_size = module_size,
-        .quiet_zone = quiet_zone,
+    const img = python.withoutGil(qrcode.encode, .{
+        allocator,
+        payload,
+        qrcode.EncodeOptions{
+            .ec_level = ec_level,
+            .version = version,
+            .module_size = module_size,
+            .quiet_zone = quiet_zone,
+        },
     }) catch |err| {
         switch (err) {
             error.DataTooLarge => python.setValueError("data too long for a QR code", .{}),
@@ -248,7 +252,7 @@ fn qrcode_decode(self: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
     };
 
     var result = (switch (pimg.data) {
-        inline else => |img| qrcode.decode(allocator, img),
+        inline else => |img| python.withoutGil(qrcode.decode, .{ allocator, img }),
     } catch |err| {
         python.setZigError(err);
         return null;

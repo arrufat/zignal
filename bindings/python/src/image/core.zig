@@ -113,7 +113,7 @@ pub fn image_load(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
 
     // Read with the most generous per-format cap; the decoders enforce their own below.
     const read_cap = file_limits.jpeg.max_jpeg_bytes.max(file_limits.jxl.max_jxl_bytes).max(file_limits.webp.max_webp_bytes);
-    const data = Io.Dir.cwd().readFileAlloc(python.io, path_slice, allocator, read_cap) catch |err| {
+    const data = python.withoutGil(Io.Dir.readFileAlloc, .{ Io.Dir.cwd(), python.io, path_slice, allocator, read_cap }) catch |err| {
         python.setErrorWithPath(err, path_slice);
         return null;
     };
@@ -124,7 +124,7 @@ pub fn image_load(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
         return null;
     };
 
-    const image = zignal.image.Any.loadFromBytes(python.io, allocator, data, file_limits) catch |err| {
+    const image = python.withoutGil(zignal.image.Any.loadFromBytes, .{ python.io, allocator, data, file_limits }) catch |err| {
         if (!setRuntimeCodecError(detected, err)) python.setErrorWithPath(err, path_slice);
         return null;
     };
@@ -193,7 +193,7 @@ pub fn image_load_from_bytes(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?
         return null;
     };
 
-    const image = zignal.image.Any.loadFromBytes(python.io, allocator, data_slice, .default) catch |err| {
+    const image = python.withoutGil(zignal.image.Any.loadFromBytes, .{ python.io, allocator, data_slice, file_limits }) catch |err| {
         if (!setRuntimeCodecError(detected, err)) setDecodeError(decodeKind(detected), err);
         return null;
     };
@@ -241,7 +241,7 @@ pub fn image_save(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
 
     return self.py_image.?.dispatch(.{path_slice}, struct {
         fn apply(img: anytype, path: []const u8) ?*c.PyObject {
-            img.save(python.io, allocator, path) catch |err| {
+            python.withoutGil(@TypeOf(img.*).save, .{ img.*, python.io, allocator, path }) catch |err| {
                 if (err == error.UnsupportedImageFormat) {
                     python.setValueError("Unsupported image format. File must have a valid PNG, JPEG, BMP, GIF, JXL, or WebP extension.", .{});
                     return null;
@@ -456,100 +456,40 @@ pub const image_convert_doc =
 ;
 
 pub fn image_convert(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(ImageObject, self_obj);
-    python.ensureInitialized(self, "py_image", "Image not initialized") catch return null;
+    const pimg = python.unwrap(ImageObject, "py_image", self_obj, "Image") orelse return null;
 
     const Params = struct { dtype: ?*c.PyObject };
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    const dtype_obj = params.dtype;
-
-    if (dtype_obj == null) {
+    const dtype_obj = params.dtype orelse {
         python.setTypeError("target dtype (zignal.Gray, zignal.Rgb, or zignal.Rgba)", null);
         return null;
-    }
+    };
 
-    // Determine target type
-    var target_gray = false;
-    var target_rgb = false;
-    var target_rgba = false;
+    const target_dtype = @import("../image.zig").parseDType(dtype_obj) orelse return null;
 
-    const is_type_obj = c.PyObject_TypeCheck(dtype_obj.?, &c.PyType_Type) != 0;
-    if (is_type_obj) {
-        if (dtype_obj.? == @as(*c.PyObject, @ptrCast(color_bindings.typeObject(zignal.Gray(u8))))) {
-            target_gray = true;
-        } else if (dtype_obj.? == @as(*c.PyObject, @ptrCast(color_bindings.typeObject(Rgb)))) {
-            target_rgb = true;
-        } else if (dtype_obj.? == @as(*c.PyObject, @ptrCast(color_bindings.typeObject(Rgba)))) {
-            target_rgba = true;
-        } else {
-            python.setTypeError("zignal.Gray, zignal.Rgb, or zignal.Rgba", dtype_obj);
-            return null;
-        }
-    } else {
-        if (c.PyObject_IsInstance(dtype_obj.?, @ptrCast(color_bindings.typeObject(zignal.Gray(u8)))) == 1) {
-            target_gray = true;
-        } else if (c.PyObject_IsInstance(dtype_obj.?, @ptrCast(color_bindings.typeObject(Rgb))) == 1) {
-            target_rgb = true;
-        } else if (c.PyObject_IsInstance(dtype_obj.?, @ptrCast(color_bindings.typeObject(Rgba))) == 1) {
-            target_rgba = true;
-        } else {
-            python.setTypeError("zignal.Gray, zignal.Rgb, or zignal.Rgba", dtype_obj);
-            return null;
-        }
-    }
-
-    return self.py_image.?.dispatch(.{ target_gray, target_rgb, target_rgba }, struct {
-        fn apply(img: anytype, t_gray: bool, t_rgb: bool, t_rgba: bool) ?*c.PyObject {
-            const T = @TypeOf(img.data[0]);
-            if (t_gray) {
-                if (T == u8) {
-                    const out = Image(u8).init(allocator, img.rows, img.cols) catch {
-                        python.setMemoryError("image data");
-                        return null;
-                    };
-                    img.copy(out);
-                    return @ptrCast(moveImageToPython(out) orelse return null);
-                } else {
-                    const out = img.convert(python.io, allocator, u8) catch {
+    return pimg.dispatch(.{target_dtype}, struct {
+        fn apply(img: anytype, target: PyImage.DType) ?*c.PyObject {
+            const SrcPixel = @TypeOf(img.data[0]);
+            switch (target) {
+                inline else => |dt| {
+                    const DstPixel = PyImage.PixelType(dt);
+                    if (SrcPixel == DstPixel) {
+                        const out = Image(DstPixel).init(allocator, img.rows, img.cols) catch {
+                            python.setMemoryError("image data");
+                            return null;
+                        };
+                        python.withoutGil(@TypeOf(img.*).copy, .{ img.*, out });
+                        return @ptrCast(moveImageToPython(out) orelse return null);
+                    }
+                    const out = python.withoutGil(@TypeOf(img.*).convert, .{ img.*, python.io, allocator, DstPixel }) catch {
                         python.setMemoryError("image conversion");
                         return null;
                     };
                     return @ptrCast(moveImageToPython(out) orelse return null);
-                }
-            } else if (t_rgb) {
-                if (T == Rgb) {
-                    const out = Image(Rgb).init(allocator, img.rows, img.cols) catch {
-                        python.setMemoryError("image data");
-                        return null;
-                    };
-                    img.copy(out);
-                    return @ptrCast(moveImageToPython(out) orelse return null);
-                } else {
-                    const out = img.convert(python.io, allocator, Rgb) catch {
-                        python.setMemoryError("image conversion");
-                        return null;
-                    };
-                    return @ptrCast(moveImageToPython(out) orelse return null);
-                }
-            } else if (t_rgba) {
-                if (T == Rgba) {
-                    const out = Image(Rgba).init(allocator, img.rows, img.cols) catch {
-                        python.setMemoryError("image data");
-                        return null;
-                    };
-                    img.copy(out);
-                    return @ptrCast(moveImageToPython(out) orelse return null);
-                } else {
-                    const out = img.convert(python.io, allocator, Rgba) catch {
-                        python.setMemoryError("image conversion");
-                        return null;
-                    };
-                    return @ptrCast(moveImageToPython(out) orelse return null);
-                }
+                },
             }
-            return null;
         }
     }.apply);
 }
@@ -610,44 +550,48 @@ pub const image_psnr_doc =
     \\```
 ;
 
-pub fn image_psnr(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(ImageObject, self_obj);
-    python.ensureInitialized(self, "py_image", "Image not initialized") catch return null;
+fn imageMetric(
+    comptime metric: enum { psnr, ssim, mean_pixel_error },
+    comptime label: []const u8,
+    self_obj: ?*c.PyObject,
+    args: ?*c.PyObject,
+    kwds: ?*c.PyObject,
+) ?*c.PyObject {
+    const self_pimg = python.unwrap(ImageObject, "py_image", self_obj, "Image") orelse return null;
 
     const Params = struct { other: ?*c.PyObject };
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    // Validate it's an Image object
-    if (c.PyObject_IsInstance(params.other, @ptrCast(ImageType)) <= 0) {
-        python.setTypeError("Image", params.other);
-        return null;
-    }
-
-    const other = python.safeCast(ImageObject, params.other);
-    python.ensureInitialized(other, "py_image", "Other image not initialized") catch return null;
-
-    const self_pimg = self.py_image.?;
-    const other_pimg = other.py_image.?;
+    const other_pimg = python.unwrapInstance(ImageObject, ImageType, "py_image", params.other, "Image") orelse return null;
 
     if (std.meta.activeTag(self_pimg.data) != std.meta.activeTag(other_pimg.data)) {
-        python.setValueError("Images must have the same dtype for PSNR calculation", .{});
+        python.setValueError("Images must have the same dtype for {s}", .{label});
         return null;
     }
 
-    const psnr_value = self_pimg.dispatch(.{other_pimg}, struct {
+    const value = self_pimg.dispatch(.{other_pimg}, struct {
         fn apply(img1: anytype, img2_p: *PyImage) ?f64 {
             const img2 = switch (img2_p.data) {
                 inline else => |*img| if (@TypeOf(img) == @TypeOf(img1)) img else unreachable,
             };
-            return img1.psnr(python.io, img2.*) catch |err| {
-                python.mapZigError(err, "PSNR");
+            const res = switch (metric) {
+                .psnr => python.withoutGil(@TypeOf(img1.*).psnr, .{ img1.*, python.io, img2.* }),
+                .ssim => python.withoutGil(@TypeOf(img1.*).ssim, .{ img1.*, python.io, allocator, img2.* }),
+                .mean_pixel_error => python.withoutGil(@TypeOf(img1.*).meanPixelError, .{ img1.*, python.io, img2.* }),
+            };
+            return res catch |err| {
+                python.mapZigError(err, label);
                 return null;
             };
         }
     }.apply);
 
-    return if (psnr_value) |val| python.create(val) else null;
+    return if (value) |val| python.create(val) else null;
+}
+
+pub fn image_psnr(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    return imageMetric(.psnr, "PSNR", self_obj, args, kwds);
 }
 
 // ============================================================================
@@ -679,42 +623,7 @@ pub const image_ssim_doc =
 ;
 
 pub fn image_ssim(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(ImageObject, self_obj);
-    python.ensureInitialized(self, "py_image", "Image not initialized") catch return null;
-
-    const Params = struct { other: ?*c.PyObject };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
-
-    if (c.PyObject_IsInstance(params.other, @ptrCast(ImageType)) <= 0) {
-        python.setTypeError("Image", params.other);
-        return null;
-    }
-
-    const other = python.safeCast(ImageObject, params.other);
-    python.ensureInitialized(other, "py_image", "Other image not initialized") catch return null;
-
-    if (std.meta.activeTag(self.py_image.?.data) != std.meta.activeTag(other.py_image.?.data)) {
-        python.setValueError("Images must have the same dtype for SSIM calculation", .{});
-        return null;
-    }
-
-    const other_pimg = other.py_image.?;
-
-    const ssim_value = self.py_image.?.dispatch(.{other_pimg}, struct {
-        fn apply(img1: anytype, img2_p: *PyImage) ?f64 {
-            const img2 = switch (img2_p.data) {
-                inline else => |*img| if (@TypeOf(img) == @TypeOf(img1)) img else unreachable,
-            };
-
-            return img1.ssim(python.io, allocator, img2.*) catch |err| {
-                python.mapZigError(err, "SSIM");
-                return null;
-            };
-        }
-    }.apply);
-
-    return if (ssim_value) |val| python.create(val) else null;
+    return imageMetric(.ssim, "SSIM", self_obj, args, kwds);
 }
 
 // ============================================================================
@@ -743,41 +652,7 @@ pub const image_mean_pixel_error_doc =
 ;
 
 pub fn image_mean_pixel_error(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(ImageObject, self_obj);
-    python.ensureInitialized(self, "py_image", "Image not initialized") catch return null;
-
-    const Params = struct { other: ?*c.PyObject };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
-
-    if (c.PyObject_IsInstance(params.other, @ptrCast(ImageType)) <= 0) {
-        python.setTypeError("Image", params.other);
-        return null;
-    }
-
-    const other = python.safeCast(ImageObject, params.other);
-    python.ensureInitialized(other, "py_image", "Other image not initialized") catch return null;
-
-    if (std.meta.activeTag(self.py_image.?.data) != std.meta.activeTag(other.py_image.?.data)) {
-        python.setValueError("Images must have the same dtype for mean pixel error", .{});
-        return null;
-    }
-
-    const other_pimg = other.py_image.?;
-
-    const error_value = self.py_image.?.dispatch(.{other_pimg}, struct {
-        fn apply(img1: anytype, img2_p: *PyImage) ?f64 {
-            const img2 = switch (img2_p.data) {
-                inline else => |*img| if (@TypeOf(img) == @TypeOf(img1)) img else unreachable,
-            };
-            return img1.meanPixelError(python.io, img2.*) catch |err| {
-                python.mapZigError(err, "mean pixel error");
-                return null;
-            };
-        }
-    }.apply);
-
-    return if (error_value) |val| python.create(val) else null;
+    return imageMetric(.mean_pixel_error, "mean pixel error", self_obj, args, kwds);
 }
 
 // ============================================================================
@@ -916,14 +791,10 @@ pub fn image_flood_fill(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.Py
         },
     };
 
-    var mode = zignal.image.FloodFillOptions.ThresholdMode.seed;
-    if (params.mode) |obj| {
-        if (obj == c.Py_None()) {
-            python.setValueError("mode must be a ThresholdMode enum", .{});
-            return null;
-        }
-        mode = enum_utils.pyToEnum(zignal.image.FloodFillOptions.ThresholdMode, obj) catch return null;
-    }
+    const mode = enum_utils.pyToEnumOpt(zignal.image.FloodFillOptions.ThresholdMode, params.mode, .{
+        .missing = .seed,
+        .none = null,
+    }) catch return null;
 
     const opts = zignal.image.FloodFillOptions{ .threshold = params.threshold, .connectivity = connectivity, .mode = mode };
 
@@ -931,7 +802,7 @@ pub fn image_flood_fill(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.Py
         fn apply(img: anytype, row: u32, col: u32, fv_obj: ?*c.PyObject, options: zignal.image.FloodFillOptions) ?*c.PyObject {
             const T = @TypeOf(img.data[0]);
             const fill_val = parseColorTo(T, fv_obj) catch return null;
-            img.floodFill(allocator, row, col, fill_val, options) catch |err| {
+            python.withoutGil(@TypeOf(img.*).floodFill, .{ img.*, allocator, row, col, fill_val, options }) catch |err| {
                 if (err == error.OutOfBounds) {
                     python.setValueError("Start coordinates out of bounds", .{});
                 } else if (err == error.OutOfMemory) {

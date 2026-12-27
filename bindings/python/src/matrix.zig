@@ -105,6 +105,18 @@ const matrix_full_doc =
     \\```
 ;
 
+fn createFilledMatrix(type_obj: ?*c.PyObject, rows: c_int, cols: c_int, fill_value: f64) ?*c.PyObject {
+    const rows_pos = python.validatePositive(u32, rows, "rows") catch return null;
+    const cols_pos = python.validatePositive(u32, cols, "cols") catch return null;
+
+    const m = Matrix(f64).init(allocator, rows_pos, cols_pos) catch {
+        python.setMemoryError("matrix data");
+        return null;
+    };
+    @memset(m.items, fill_value);
+    return matrixToObjectForType(@ptrCast(type_obj), m);
+}
+
 fn matrix_full(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
     const Params = struct {
         rows: c_int,
@@ -114,30 +126,7 @@ fn matrix_full(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) c
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    const rows = params.rows;
-    const cols = params.cols;
-    const fill_value = params.fill_value;
-
-    // Validate dimensions
-    const rows_pos = python.validatePositive(u32, rows, "rows") catch return null;
-    const cols_pos = python.validatePositive(u32, cols, "cols") catch return null;
-
-    const allocation = allocOwnedMatrix(type_obj) orelse return null;
-    var cleanup_needed = true;
-    var matrix_initialized = false;
-    defer if (cleanup_needed) cleanupOwnedMatrix(allocation, matrix_initialized);
-
-    allocation.matrix_ptr.* = Matrix(f64).init(allocator, @intCast(rows_pos), @intCast(cols_pos)) catch {
-        python.setMemoryError("matrix data");
-        return null;
-    };
-    matrix_initialized = true;
-
-    // Fill with value
-    @memset(allocation.matrix_ptr.items, fill_value);
-
-    cleanup_needed = false;
-    return allocation.py_obj;
+    return createFilledMatrix(type_obj, params.rows, params.cols, params.fill_value);
 }
 
 /// Length of a Python sequence as a positive count; a non-sequence keeps Python's own TypeError.
@@ -233,9 +222,7 @@ fn matrix_str(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
             }
             list.append(allocator, ']') catch return null;
 
-            const str = list.toOwnedSlice(allocator) catch return null;
-            defer allocator.free(str);
-            return python.create(str);
+            return python.create(list.items);
         } else {
             // For large matrices, just show dimensions
             return matrix_repr(self_obj);
@@ -249,23 +236,7 @@ fn matrix_str(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
 fn matrix_shape_getter(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
     _ = closure;
     const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const rows_obj = python.create(ptr.rows) orelse return null;
-    const cols_obj = python.create(ptr.cols) orelse {
-        c.Py_DecRef(rows_obj);
-        return null;
-    };
-
-    const tuple = c.PyTuple_New(2) orelse {
-        c.Py_DecRef(rows_obj);
-        c.Py_DecRef(cols_obj);
-        return null;
-    };
-
-    _ = c.PyTuple_SetItem(tuple, 0, rows_obj);
-    _ = c.PyTuple_SetItem(tuple, 1, cols_obj);
-
-    return tuple;
+    return c.Py_BuildValue("(kk)", @as(c_ulong, ptr.rows), @as(c_ulong, ptr.cols));
 }
 
 const matrix_to_numpy_doc =
@@ -614,8 +585,9 @@ fn op_sub_scalar(a: *Matrix(f64), s: f64) MatrixResult {
 }
 fn op_rsub_scalar(s: f64, a: *Matrix(f64)) MatrixResult {
     var negated = try a.scale(-1.0);
-    defer negated.deinit();
-    return negated.offset(s);
+    errdefer negated.deinit();
+    try negated.offsetBy(s);
+    return negated;
 }
 fn op_mul(a: *Matrix(f64), b: *Matrix(f64)) MatrixResult {
     return a.hadamard(b.*);
@@ -756,14 +728,14 @@ fn matrix_inplace_truediv(self_obj: ?*c.PyObject, other: ?*c.PyObject) callconv(
     return self_obj;
 }
 
-/// Converts a Zig Matrix (or its error) to a Python MatrixObject.
-fn matrixToObject(matrix_or_err: MatrixResult) ?*c.PyObject {
+/// Converts a Zig Matrix (or its error) to a Python object of `type_obj`.
+pub fn matrixToObjectForType(type_obj: *c.PyTypeObject, matrix_or_err: MatrixResult) ?*c.PyObject {
     var matrix = matrix_or_err catch |e| {
         python.mapZigError(e, "Matrix");
         return null;
     };
 
-    const self: ?*MatrixObject = @ptrCast(c.PyType_GenericAlloc(@ptrCast(&MatrixType), 0));
+    const self: ?*MatrixObject = @ptrCast(c.PyType_GenericAlloc(type_obj, 0));
     if (self == null) {
         matrix.deinit();
         return null;
@@ -784,44 +756,58 @@ fn matrixToObject(matrix_or_err: MatrixResult) ?*c.PyObject {
     return @ptrCast(self);
 }
 
-const OwnedMatrixAlloc = struct {
-    py_obj: ?*c.PyObject,
-    matrix_obj: *MatrixObject,
-    matrix_ptr: *Matrix(f64),
-};
-
-fn allocOwnedMatrix(type_obj: ?*c.PyObject) ?OwnedMatrixAlloc {
-    const raw_self = c.PyType_GenericAlloc(@ptrCast(type_obj), 0);
-    if (raw_self == null) return null;
-
-    const matrix_obj: *MatrixObject = @ptrCast(raw_self.?);
-    matrix_obj.matrix_ptr = null;
-    matrix_obj.numpy_ref = null;
-    matrix_obj.owns_memory = false;
-
-    const matrix_ptr = allocator.create(Matrix(f64)) catch {
-        c.Py_DecRef(raw_self);
-        python.setMemoryError("Matrix");
-        return null;
-    };
-
-    matrix_obj.matrix_ptr = matrix_ptr;
-    matrix_obj.numpy_ref = null;
-    matrix_obj.owns_memory = true;
-
-    return .{ .py_obj = raw_self, .matrix_obj = matrix_obj, .matrix_ptr = matrix_ptr };
+/// Converts a Zig Matrix (or its error) to a Python MatrixObject.
+pub fn matrixToObject(matrix_or_err: MatrixResult) ?*c.PyObject {
+    return matrixToObjectForType(&MatrixType, matrix_or_err);
 }
 
-fn cleanupOwnedMatrix(allocation: OwnedMatrixAlloc, matrix_initialized: bool) void {
-    if (matrix_initialized) {
-        allocation.matrix_ptr.deinit();
-    }
-    allocator.destroy(allocation.matrix_ptr);
+fn dictSetOwned(dict: *c.PyObject, key: [*:0]const u8, value: ?*c.PyObject) bool {
+    const obj = value orelse return false;
+    defer c.Py_DecRef(obj);
+    return c.PyDict_SetItemString(dict, key, obj) == 0;
+}
 
-    allocation.matrix_obj.matrix_ptr = null;
-    allocation.matrix_obj.owns_memory = false;
+const PyUnaryMethod = fn (?*c.PyObject, ?*c.PyObject) callconv(.c) ?*c.PyObject;
 
-    c.Py_DecRef(allocation.py_obj);
+fn matrixScalarMethod(comptime method: []const u8) PyUnaryMethod {
+    return struct {
+        fn call(self_obj: ?*c.PyObject, _: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+            const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
+            return python.create(@field(Matrix(f64), method)(ptr.*));
+        }
+    }.call;
+}
+
+fn matrixNormMethod(comptime method: []const u8, comptime err_context: []const u8) PyUnaryMethod {
+    return struct {
+        fn call(self_obj: ?*c.PyObject, _: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+            const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
+            const result = python.withoutGil(@field(Matrix(f64), method), .{ ptr.*, allocator }) catch |err| {
+                python.mapZigError(err, err_context);
+                return null;
+            };
+            return python.create(result);
+        }
+    }.call;
+}
+
+fn matrixUnaryMethod(
+    comptime method: []const u8,
+    comptime options: struct { release_gil: bool = false, with_io: bool = false },
+) PyUnaryMethod {
+    return struct {
+        fn call(self_obj: ?*c.PyObject, _: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+            const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
+            const func = @field(Matrix(f64), method);
+            const result_matrix = if (options.with_io)
+                python.withoutGil(func, .{ ptr.*, python.io })
+            else if (options.release_gil)
+                python.withoutGil(func, .{ptr.*})
+            else
+                func(ptr.*);
+            return matrixToObject(result_matrix);
+        }
+    }.call;
 }
 
 fn matrixDimensionGetter(comptime dim: enum { rows, cols }) *const anyopaque {
@@ -897,13 +883,7 @@ const matrix_transpose_doc =
     \\```
 ;
 
-fn matrix_transpose(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result_matrix = ptr.transpose();
-    return matrixToObject(result_matrix);
-}
+const matrix_transpose = matrixUnaryMethod("transpose", .{});
 
 const matrix_inverse_doc =
     \\Compute the matrix inverse.
@@ -920,14 +900,6 @@ const matrix_inverse_doc =
     \\inv = m.inv()  # [[0.5, 0], [0, 0.5]]
     \\```
 ;
-
-fn matrix_inverse(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result_matrix = ptr.inv();
-    return matrixToObject(result_matrix);
-}
 
 const matrix_dot_doc =
     \\Matrix multiplication (dot product).
@@ -1000,7 +972,7 @@ fn matrix_solve_method(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyO
     }
 
     const b_ptr = python.unwrap(MatrixObject, "matrix_ptr", params.b, "Matrix") orelse return null;
-    return matrixToObject(ptr.solve(b_ptr.*));
+    return matrixToObject(python.withoutGil(@TypeOf(ptr.*).solve, .{ ptr.*, b_ptr.* }));
 }
 
 const matrix_sum_doc =
@@ -1016,40 +988,12 @@ const matrix_sum_doc =
     \\```
 ;
 
-fn matrix_sum_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result = ptr.sum();
-    return python.create(result);
-}
-
-fn matrix_sum_rows_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const self = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-    return matrixToObject(self.sumRows());
-}
-
-fn matrix_sum_cols_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const self = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-    return matrixToObject(self.sumCols());
-}
-
 const matrix_mean_doc =
     \\Mean (average) of all matrix elements.
     \\
     \\## Returns
     \\float: The mean of all elements
 ;
-
-fn matrix_mean_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result = ptr.mean();
-    return python.create(result);
-}
 
 const matrix_min_doc =
     \\Minimum element in the matrix.
@@ -1058,28 +1002,12 @@ const matrix_min_doc =
     \\float: The minimum value
 ;
 
-fn matrix_min_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result = ptr.min();
-    return python.create(result);
-}
-
 const matrix_max_doc =
     \\Maximum element in the matrix.
     \\
     \\## Returns
     \\float: The maximum value
 ;
-
-fn matrix_max_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result = ptr.max();
-    return python.create(result);
-}
 
 const matrix_trace_doc =
     \\Sum of diagonal elements (trace).
@@ -1126,19 +1054,11 @@ fn matrix_identity(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObjec
     const rows_pos = python.validateNonNegative(u32, params.rows, "rows") catch return null;
     const cols_pos = python.validateNonNegative(u32, params.cols, "cols") catch return null;
 
-    const allocation = allocOwnedMatrix(type_obj) orelse return null;
-    var cleanup_needed = true;
-    var matrix_initialized = false;
-    defer if (cleanup_needed) cleanupOwnedMatrix(allocation, matrix_initialized);
-
-    allocation.matrix_ptr.* = Matrix(f64).identity(allocator, rows_pos, cols_pos) catch {
+    const m = Matrix(f64).identity(allocator, rows_pos, cols_pos) catch {
         python.setMemoryError("matrix data");
         return null;
     };
-    matrix_initialized = true;
-
-    cleanup_needed = false;
-    return allocation.py_obj;
+    return matrixToObjectForType(@ptrCast(type_obj), m);
 }
 
 const matrix_zeros_doc =
@@ -1160,24 +1080,7 @@ fn matrix_zeros(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) 
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    const rows_pos = python.validatePositive(u32, params.rows, "rows") catch return null;
-    const cols_pos = python.validatePositive(u32, params.cols, "cols") catch return null;
-
-    const allocation = allocOwnedMatrix(type_obj) orelse return null;
-    var cleanup_needed = true;
-    var matrix_initialized = false;
-    defer if (cleanup_needed) cleanupOwnedMatrix(allocation, matrix_initialized);
-
-    allocation.matrix_ptr.* = Matrix(f64).init(allocator, rows_pos, cols_pos) catch {
-        python.setMemoryError("matrix data");
-        return null;
-    };
-    matrix_initialized = true;
-
-    @memset(allocation.matrix_ptr.items, 0.0);
-
-    cleanup_needed = false;
-    return allocation.py_obj;
+    return createFilledMatrix(type_obj, params.rows, params.cols, 0.0);
 }
 
 const matrix_ones_doc =
@@ -1200,24 +1103,7 @@ fn matrix_ones(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) c
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    const rows_pos = python.validatePositive(u32, params.rows, "rows") catch return null;
-    const cols_pos = python.validatePositive(u32, params.cols, "cols") catch return null;
-
-    const allocation = allocOwnedMatrix(type_obj) orelse return null;
-    var cleanup_needed = true;
-    var matrix_initialized = false;
-    defer if (cleanup_needed) cleanupOwnedMatrix(allocation, matrix_initialized);
-
-    allocation.matrix_ptr.* = Matrix(f64).init(allocator, rows_pos, cols_pos) catch {
-        python.setMemoryError("matrix data");
-        return null;
-    };
-    matrix_initialized = true;
-
-    @memset(allocation.matrix_ptr.items, params.fill_value);
-
-    cleanup_needed = false;
-    return allocation.py_obj;
+    return createFilledMatrix(type_obj, params.rows, params.cols, params.fill_value);
 }
 
 const matrix_copy_doc =
@@ -1258,7 +1144,7 @@ fn matrix_determinant_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callcon
         return null;
     }
 
-    const result = ptr.det() catch {
+    const result = python.withoutGil(@TypeOf(ptr.*).det, .{ptr.*}) catch {
         python.setMemoryError("determinant computation");
         return null;
     };
@@ -1273,28 +1159,12 @@ const matrix_gram_doc =
     \\Matrix: The Gram matrix (rows × rows)
 ;
 
-fn matrix_gram_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result_matrix = python.withoutGil(@TypeOf(ptr.*).gram, .{ ptr.*, python.io });
-    return matrixToObject(result_matrix);
-}
-
 const matrix_covariance_doc =
     \\Compute covariance matrix (X^T × X).
     \\
     \\## Returns
     \\Matrix: The covariance matrix (cols × cols)
 ;
-
-fn matrix_covariance_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result_matrix = python.withoutGil(@TypeOf(ptr.*).covariance, .{ ptr.*, python.io });
-    return matrixToObject(result_matrix);
-}
 
 const matrix_frobenius_norm_doc =
     \\Frobenius norm (entrywise ℓ2).
@@ -1303,12 +1173,6 @@ const matrix_frobenius_norm_doc =
     \\float: Frobenius norm value
 ;
 
-fn matrix_frobenius_norm_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-    return python.create(ptr.frobeniusNorm());
-}
-
 const matrix_l1_norm_doc =
     \\Entrywise L1 norm (sum of absolute values).
     \\
@@ -1316,24 +1180,12 @@ const matrix_l1_norm_doc =
     \\float: L1 norm value
 ;
 
-fn matrix_l1_norm_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-    return python.create(ptr.l1Norm());
-}
-
 const matrix_max_norm_doc =
     \\Entrywise infinity norm (maximum absolute value).
     \\
     \\## Returns
     \\float: Infinity norm value
 ;
-
-fn matrix_max_norm_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-    return python.create(ptr.maxNorm());
-}
 
 const matrix_element_norm_doc =
     \\Entrywise ℓᵖ norm with runtime exponent.
@@ -1395,7 +1247,7 @@ fn matrix_schatten_norm_method(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds:
         return null;
     }
 
-    const result = ptr.schattenNorm(allocator, params.p) catch |err| {
+    const result = python.withoutGil(@TypeOf(ptr.*).schattenNorm, .{ ptr.*, allocator, params.p }) catch |err| {
         python.mapZigError(err, "schatten norm");
         return null;
     };
@@ -1425,7 +1277,7 @@ fn matrix_induced_norm_method(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: 
         return null;
     }
 
-    const result = ptr.inducedNorm(allocator, params.p) catch |err| {
+    const result = python.withoutGil(@TypeOf(ptr.*).inducedNorm, .{ ptr.*, allocator, params.p }) catch |err| {
         python.mapZigError(err, "induced norm");
         return null;
     };
@@ -1440,36 +1292,12 @@ const matrix_nuclear_norm_doc =
     \\float: Nuclear norm value
 ;
 
-fn matrix_nuclear_norm_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result = ptr.nuclearNorm(allocator) catch |err| {
-        python.mapZigError(err, "nuclear norm");
-        return null;
-    };
-
-    return python.create(result);
-}
-
 const matrix_spectral_norm_doc =
     \\Spectral norm (largest singular value).
     \\
     \\## Returns
     \\float: Spectral norm value
 ;
-
-fn matrix_spectral_norm_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result = ptr.spectralNorm(allocator) catch |err| {
-        python.mapZigError(err, "spectral norm");
-        return null;
-    };
-
-    return python.create(result);
-}
 
 const matrix_variance_doc =
     \\Compute variance of all matrix elements.
@@ -1478,28 +1306,12 @@ const matrix_variance_doc =
     \\float: The variance
 ;
 
-fn matrix_variance_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result = ptr.variance();
-    return python.create(result);
-}
-
 const matrix_std_doc =
     \\Compute standard deviation of all matrix elements.
     \\
     \\## Returns
     \\float: The standard deviation
 ;
-
-fn matrix_std_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const result = ptr.stdDev();
-    return python.create(result);
-}
 
 const matrix_pow_doc =
     \\Raise all elements to power n (element-wise).
@@ -1643,19 +1455,11 @@ fn matrix_random(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject)
     const rows_pos = python.validatePositive(u32, params.rows, "rows") catch return null;
     const cols_pos = python.validatePositive(u32, params.cols, "cols") catch return null;
 
-    const allocation = allocOwnedMatrix(type_obj) orelse return null;
-    var cleanup_needed = true;
-    var matrix_initialized = false;
-    defer if (cleanup_needed) cleanupOwnedMatrix(allocation, matrix_initialized);
-
-    allocation.matrix_ptr.* = Matrix(f64).random(allocator, rows_pos, cols_pos, params.seed) catch {
+    const m = Matrix(f64).random(allocator, rows_pos, cols_pos, params.seed) catch {
         python.setMemoryError("matrix data");
         return null;
     };
-    matrix_initialized = true;
-
-    cleanup_needed = false;
-    return allocation.py_obj;
+    return matrixToObjectForType(@ptrCast(type_obj), m);
 }
 
 const matrix_rank_doc =
@@ -1671,7 +1475,7 @@ fn matrix_rank_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?
     _ = args;
     const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
 
-    const result = ptr.rank() catch {
+    const result = python.withoutGil(@TypeOf(ptr.*).rank, .{ptr.*}) catch {
         python.setMemoryError("rank computation");
         return null;
     };
@@ -1718,7 +1522,7 @@ fn matrix_pinv_method(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyOb
         .effective_rank = null,
     };
 
-    const result_matrix = ptr.pinv(options);
+    const result_matrix = python.withoutGil(@TypeOf(ptr.*).pinv, .{ ptr.*, options });
     return matrixToObject(result_matrix);
 }
 
@@ -1747,59 +1551,22 @@ fn matrix_lu_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c
         return null;
     }
 
-    var lu_result = ptr.lu() catch {
+    var lu_result = python.withoutGil(@TypeOf(ptr.*).lu, .{ptr.*}) catch {
         python.setMemoryError("LU decomposition");
         return null;
     };
     defer lu_result.deinit();
 
-    // Create Python dictionary
     const result_dict = c.PyDict_New() orelse return null;
+    var ok = false;
+    defer if (!ok) c.Py_DecRef(result_dict);
 
-    // Add matrices
-    const l_obj = matrixToObject(lu_result.l.dupe(allocator) catch {
-        c.Py_DecRef(result_dict);
-        python.setMemoryError("Matrix copy");
-        return null;
-    }) orelse {
-        c.Py_DecRef(result_dict);
-        return null;
-    };
-    const u_obj = matrixToObject(lu_result.u.dupe(allocator) catch {
-        c.Py_DecRef(l_obj);
-        c.Py_DecRef(result_dict);
-        python.setMemoryError("Matrix copy");
-        return null;
-    }) orelse {
-        c.Py_DecRef(l_obj);
-        c.Py_DecRef(result_dict);
-        return null;
-    };
-    const p_list = python.listFromSlice(u32, lu_result.p.indices) orelse {
-        c.Py_DecRef(l_obj);
-        c.Py_DecRef(u_obj);
-        c.Py_DecRef(result_dict);
-        return null;
-    };
+    if (!dictSetOwned(result_dict, "l", matrixToObject(lu_result.l.release()))) return null;
+    if (!dictSetOwned(result_dict, "u", matrixToObject(lu_result.u.release()))) return null;
+    if (!dictSetOwned(result_dict, "p", python.listFromSlice(u32, lu_result.p.indices))) return null;
+    if (!dictSetOwned(result_dict, "sign", python.create(lu_result.sign))) return null;
 
-    _ = c.PyDict_SetItemString(result_dict, "l", l_obj);
-    _ = c.PyDict_SetItemString(result_dict, "u", u_obj);
-    _ = c.PyDict_SetItemString(result_dict, "p", p_list);
-
-    const sign_obj = python.create(lu_result.sign) orelse {
-        c.Py_DecRef(l_obj);
-        c.Py_DecRef(u_obj);
-        c.Py_DecRef(p_list);
-        c.Py_DecRef(result_dict);
-        return null;
-    };
-    _ = c.PyDict_SetItemString(result_dict, "sign", sign_obj);
-    c.Py_DecRef(sign_obj);
-
-    c.Py_DecRef(l_obj);
-    c.Py_DecRef(u_obj);
-    c.Py_DecRef(p_list);
-
+    ok = true;
     return result_dict;
 }
 
@@ -1821,71 +1588,23 @@ fn matrix_qr_method(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c
     _ = args;
     const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
 
-    var qr_result = ptr.qr() catch {
+    var qr_result = python.withoutGil(@TypeOf(ptr.*).qr, .{ptr.*}) catch {
         python.setMemoryError("QR decomposition");
         return null;
     };
     defer qr_result.deinit();
 
-    // Create Python dictionary
     const result_dict = c.PyDict_New() orelse return null;
+    var ok = false;
+    defer if (!ok) c.Py_DecRef(result_dict);
 
-    // Add matrices
-    const q_obj = matrixToObject(qr_result.q.dupe(allocator) catch {
-        c.Py_DecRef(result_dict);
-        python.setMemoryError("Matrix copy");
-        return null;
-    }) orelse {
-        c.Py_DecRef(result_dict);
-        return null;
-    };
-    const r_obj = matrixToObject(qr_result.r.dupe(allocator) catch {
-        c.Py_DecRef(q_obj);
-        c.Py_DecRef(result_dict);
-        python.setMemoryError("Matrix copy");
-        return null;
-    }) orelse {
-        c.Py_DecRef(q_obj);
-        c.Py_DecRef(result_dict);
-        return null;
-    };
+    if (!dictSetOwned(result_dict, "q", matrixToObject(qr_result.q.release()))) return null;
+    if (!dictSetOwned(result_dict, "r", matrixToObject(qr_result.r.release()))) return null;
+    if (!dictSetOwned(result_dict, "rank", python.create(qr_result.rank))) return null;
+    if (!dictSetOwned(result_dict, "perm", python.listFromSlice(u32, qr_result.perm.indices))) return null;
+    if (!dictSetOwned(result_dict, "col_norms", python.listFromSlice(f64, qr_result.col_norms))) return null;
 
-    _ = c.PyDict_SetItemString(result_dict, "q", q_obj);
-    _ = c.PyDict_SetItemString(result_dict, "r", r_obj);
-
-    const rank_obj = python.create(qr_result.rank) orelse {
-        c.Py_DecRef(q_obj);
-        c.Py_DecRef(r_obj);
-        c.Py_DecRef(result_dict);
-        return null;
-    };
-    _ = c.PyDict_SetItemString(result_dict, "rank", rank_obj);
-    c.Py_DecRef(rank_obj);
-
-    // Convert permutation to Python list
-    const perm_list = python.listFromSlice(u32, qr_result.perm.indices) orelse {
-        c.Py_DecRef(q_obj);
-        c.Py_DecRef(r_obj);
-        c.Py_DecRef(result_dict);
-        return null;
-    };
-    _ = c.PyDict_SetItemString(result_dict, "perm", perm_list);
-
-    // Convert col_norms to Python list
-    const col_norms_list = python.listFromSlice(f64, qr_result.col_norms) orelse {
-        c.Py_DecRef(q_obj);
-        c.Py_DecRef(r_obj);
-        c.Py_DecRef(perm_list);
-        c.Py_DecRef(result_dict);
-        return null;
-    };
-    _ = c.PyDict_SetItemString(result_dict, "col_norms", col_norms_list);
-
-    c.Py_DecRef(q_obj);
-    c.Py_DecRef(r_obj);
-    c.Py_DecRef(perm_list);
-    c.Py_DecRef(col_norms_list);
-
+    ok = true;
     return result_dict;
 }
 
@@ -1933,70 +1652,24 @@ fn matrix_svd_method(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObj
         .mode = if (!compute_uv_bool) .no_u else if (full_matrices_bool) .full_u else .skinny_u,
     };
 
-    var svd_result = ptr.svd(allocator, svd_options) catch {
+    var svd_result = python.withoutGil(@TypeOf(ptr.*).svd, .{ ptr.*, allocator, svd_options }) catch {
         python.setMemoryError("SVD computation");
         return null;
     };
     defer svd_result.deinit();
 
-    // Create Python dictionary
     const result_dict = c.PyDict_New() orelse return null;
+    var ok = false;
+    defer if (!ok) c.Py_DecRef(result_dict);
 
-    // Add U matrix (or None)
-    if (compute_uv_bool) {
-        const u_obj = matrixToObject(svd_result.u.dupe(allocator) catch {
-            c.Py_DecRef(result_dict);
-            python.setMemoryError("Matrix copy");
-            return null;
-        });
-        if (u_obj == null) {
-            c.Py_DecRef(result_dict);
-            return null;
-        }
-        _ = c.PyDict_SetItemString(result_dict, "u", u_obj);
-        c.Py_DecRef(u_obj);
-    } else {
-        _ = c.PyDict_SetItemString(result_dict, "u", c.Py_None());
-    }
+    const u_obj = if (compute_uv_bool) matrixToObject(svd_result.u.release()) else python.none();
+    if (!dictSetOwned(result_dict, "u", u_obj)) return null;
+    if (!dictSetOwned(result_dict, "s", matrixToObject(svd_result.s.release()))) return null;
+    const v_obj = if (compute_uv_bool) matrixToObject(svd_result.v.release()) else python.none();
+    if (!dictSetOwned(result_dict, "v", v_obj)) return null;
+    if (!dictSetOwned(result_dict, "converged", python.create(svd_result.converged))) return null;
 
-    // Add S matrix (always computed)
-    const s_obj = matrixToObject(svd_result.s.dupe(allocator) catch {
-        c.Py_DecRef(result_dict);
-        python.setMemoryError("Matrix copy");
-        return null;
-    });
-    if (s_obj == null) {
-        c.Py_DecRef(result_dict);
-        return null;
-    }
-    _ = c.PyDict_SetItemString(result_dict, "s", s_obj);
-    c.Py_DecRef(s_obj);
-
-    // Add V matrix (or None)
-    if (compute_uv_bool) {
-        const v_obj = matrixToObject(svd_result.v.dupe(allocator) catch {
-            c.Py_DecRef(result_dict);
-            python.setMemoryError("Matrix copy");
-            return null;
-        });
-        if (v_obj == null) {
-            c.Py_DecRef(result_dict);
-            return null;
-        }
-        _ = c.PyDict_SetItemString(result_dict, "v", v_obj);
-        c.Py_DecRef(v_obj);
-    } else {
-        _ = c.PyDict_SetItemString(result_dict, "v", c.Py_None());
-    }
-
-    // Add convergence status
-    const converged_obj = python.create(svd_result.converged) orelse {
-        c.Py_DecRef(result_dict);
-        return null;
-    };
-    _ = c.PyDict_SetItemString(result_dict, "converged", converged_obj);
-    c.Py_DecRef(converged_obj);
-
+    ok = true;
     return result_dict;
 }
 
@@ -2060,7 +1733,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "inv",
-        .meth = @ptrCast(&matrix_inverse),
+        .meth = @ptrCast(&matrixUnaryMethod("inv", .{ .release_gil = true })),
         .flags = c.METH_NOARGS,
         .doc = matrix_inverse_doc,
         .params = "self",
@@ -2084,7 +1757,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "sum",
-        .meth = @ptrCast(&matrix_sum_method),
+        .meth = @ptrCast(&matrixScalarMethod("sum")),
         .flags = c.METH_NOARGS,
         .doc = matrix_sum_doc,
         .params = "self",
@@ -2092,7 +1765,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "sum_rows",
-        .meth = @ptrCast(&matrix_sum_rows_method),
+        .meth = @ptrCast(&matrixUnaryMethod("sumRows", .{})),
         .flags = c.METH_NOARGS,
         .doc = "Sum all elements across each row, returning a 1 × cols row vector.",
         .params = "self",
@@ -2100,7 +1773,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "sum_cols",
-        .meth = @ptrCast(&matrix_sum_cols_method),
+        .meth = @ptrCast(&matrixUnaryMethod("sumCols", .{})),
         .flags = c.METH_NOARGS,
         .doc = "Sum all elements down each column, returning a rows × 1 column vector.",
         .params = "self",
@@ -2108,7 +1781,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "mean",
-        .meth = @ptrCast(&matrix_mean_method),
+        .meth = @ptrCast(&matrixScalarMethod("mean")),
         .flags = c.METH_NOARGS,
         .doc = matrix_mean_doc,
         .params = "self",
@@ -2116,7 +1789,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "min",
-        .meth = @ptrCast(&matrix_min_method),
+        .meth = @ptrCast(&matrixScalarMethod("min")),
         .flags = c.METH_NOARGS,
         .doc = matrix_min_doc,
         .params = "self",
@@ -2124,7 +1797,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "max",
-        .meth = @ptrCast(&matrix_max_method),
+        .meth = @ptrCast(&matrixScalarMethod("max")),
         .flags = c.METH_NOARGS,
         .doc = matrix_max_doc,
         .params = "self",
@@ -2156,7 +1829,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "gram",
-        .meth = @ptrCast(&matrix_gram_method),
+        .meth = @ptrCast(&matrixUnaryMethod("gram", .{ .with_io = true })),
         .flags = c.METH_NOARGS,
         .doc = matrix_gram_doc,
         .params = "self",
@@ -2164,7 +1837,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "covariance",
-        .meth = @ptrCast(&matrix_covariance_method),
+        .meth = @ptrCast(&matrixUnaryMethod("covariance", .{ .with_io = true })),
         .flags = c.METH_NOARGS,
         .doc = matrix_covariance_doc,
         .params = "self",
@@ -2172,7 +1845,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "frobenius_norm",
-        .meth = @ptrCast(&matrix_frobenius_norm_method),
+        .meth = @ptrCast(&matrixScalarMethod("frobeniusNorm")),
         .flags = c.METH_NOARGS,
         .doc = matrix_frobenius_norm_doc,
         .params = "self",
@@ -2180,7 +1853,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "l1_norm",
-        .meth = @ptrCast(&matrix_l1_norm_method),
+        .meth = @ptrCast(&matrixScalarMethod("l1Norm")),
         .flags = c.METH_NOARGS,
         .doc = matrix_l1_norm_doc,
         .params = "self",
@@ -2188,7 +1861,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "max_norm",
-        .meth = @ptrCast(&matrix_max_norm_method),
+        .meth = @ptrCast(&matrixScalarMethod("maxNorm")),
         .flags = c.METH_NOARGS,
         .doc = matrix_max_norm_doc,
         .params = "self",
@@ -2220,7 +1893,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "nuclear_norm",
-        .meth = @ptrCast(&matrix_nuclear_norm_method),
+        .meth = @ptrCast(&matrixNormMethod("nuclearNorm", "nuclear norm")),
         .flags = c.METH_NOARGS,
         .doc = matrix_nuclear_norm_doc,
         .params = "self",
@@ -2228,7 +1901,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "spectral_norm",
-        .meth = @ptrCast(&matrix_spectral_norm_method),
+        .meth = @ptrCast(&matrixNormMethod("spectralNorm", "spectral norm")),
         .flags = c.METH_NOARGS,
         .doc = matrix_spectral_norm_doc,
         .params = "self",
@@ -2236,7 +1909,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "variance",
-        .meth = @ptrCast(&matrix_variance_method),
+        .meth = @ptrCast(&matrixScalarMethod("variance")),
         .flags = c.METH_NOARGS,
         .doc = matrix_variance_doc,
         .params = "self",
@@ -2244,7 +1917,7 @@ pub const matrix_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "std",
-        .meth = @ptrCast(&matrix_std_method),
+        .meth = @ptrCast(&matrixScalarMethod("stdDev")),
         .flags = c.METH_NOARGS,
         .doc = matrix_std_doc,
         .params = "self",
