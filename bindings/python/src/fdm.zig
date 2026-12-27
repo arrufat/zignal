@@ -114,9 +114,7 @@ fn fdm_set_target(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
         return null;
     };
 
-    const none = c.Py_None();
-    c.Py_IncRef(none);
-    return none;
+    return python.none();
 }
 
 const set_source_doc =
@@ -180,9 +178,7 @@ fn fdm_set_source(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     if (self.source_ref) |old_ref| c.Py_DecRef(old_ref);
     self.source_ref = source_obj;
 
-    const none = c.Py_None();
-    c.Py_IncRef(none);
-    return none;
+    return python.none();
 }
 
 const match_doc =
@@ -268,9 +264,7 @@ fn fdm_match(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
     if (self.source_ref) |old_ref| c.Py_DecRef(old_ref);
     self.source_ref = source_obj;
 
-    const none = c.Py_None();
-    c.Py_IncRef(none);
-    return none;
+    return python.none();
 }
 
 const update_doc =
@@ -314,9 +308,7 @@ fn fdm_update(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObj
         return null;
     };
 
-    const none = c.Py_None();
-    c.Py_IncRef(none);
-    return none;
+    return python.none();
 }
 
 /// Method definitions with stub metadata.

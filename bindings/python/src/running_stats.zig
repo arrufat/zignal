@@ -6,7 +6,6 @@ const zignal = @import("zignal");
 
 const python = @import("python.zig");
 const allocator = python.allocator;
-pub const registerType = python.register;
 const c = python.c;
 const stub_metadata = @import("stub_metadata.zig");
 

@@ -8,7 +8,7 @@ const python = @import("python.zig");
 const c = python.c;
 
 /// Extracts the enum type info from an enum or union(enum) type.
-fn getEnumInfo(comptime E: type) BuiltinEnum {
+pub fn getEnumInfo(comptime E: type) BuiltinEnum {
     const ti = @typeInfo(E);
     return switch (ti) {
         .@"enum" => ti.@"enum",
@@ -20,6 +20,16 @@ fn getEnumInfo(comptime E: type) BuiltinEnum {
             @compileError("Type " ++ @typeName(E) ++ " is not an enum or union(enum)");
         },
         else => @compileError("Type " ++ @typeName(E) ++ " is not an enum or union(enum)"),
+    };
+}
+
+fn upperComptime(comptime s: []const u8) *const [s.len:0]u8 {
+    return comptime blk: {
+        var buf: [s.len:0]u8 = undefined;
+        for (s, 0..) |ch, i| buf[i] = std.ascii.toUpper(ch);
+        buf[s.len] = 0;
+        const final = buf;
+        break :blk &final;
     };
 }
 
@@ -41,20 +51,14 @@ pub fn registerEnum(
 
     const EI = getEnumInfo(E);
     inline for (EI.field_names, EI.field_values) |field_name, field_value| {
-        // Uppercase name for Python convention
-        var up: [129]u8 = undefined;
-        const n = field_name.len;
-        if (n > up.len - 1) return error.NameTooLong;
-        _ = std.ascii.upperString(up[0..n], field_name);
-        up[n] = 0; // NUL terminate
-
+        const up = comptime upperComptime(field_name);
         const py_val = python.create(field_value) orelse return error.ValueCreationFailed;
         defer c.Py_DecRef(py_val);
-        if (c.PyDict_SetItemString(values, @ptrCast(&up[0]), py_val) < 0) return error.DictSetFailed;
+        if (c.PyDict_SetItemString(values, up.ptr, py_val) < 0) return error.DictSetFailed;
     }
 
     // Create IntEnum(Name, values) using simple type name
-    const name = enums.pythonName(E);
+    const name = comptime enums.pythonName(E);
     const name_uni = python.create(name) orelse return error.TupleCreationFailed;
     defer c.Py_DecRef(name_uni);
     const args = c.PyTuple_Pack(2, name_uni, values) orelse return error.TupleCreationFailed;
@@ -86,22 +90,15 @@ pub fn registerEnum(
     c.Py_DecRef(module_name);
 
     // Add to module (steals reference)
-    var name_buf: [128]u8 = undefined;
-    if (name.len >= name_buf.len) {
-        c.Py_DecRef(enum_obj);
-        return error.NameTooLong;
-    }
-    @memcpy(name_buf[0..name.len], name);
-    name_buf[name.len] = 0;
-    if (c.PyModule_AddObject(module, @ptrCast(&name_buf[0]), enum_obj) < 0) {
+    if (c.PyModule_AddObject(module, (name ++ "\x00").ptr, enum_obj) < 0) {
         c.Py_DecRef(enum_obj);
         return error.ModuleAddFailed;
     }
 }
 
-/// Converts a Python object (IntEnum or int) to a Zig enum value.
+/// Converts a Python object (IntEnum or int) to a Zig enum value (or union tag).
 /// Sets a Python exception on failure and returns an error.
-pub fn pyToEnum(comptime E: type, obj: *c.PyObject) !E {
+pub fn pyToEnum(comptime E: type, obj: *c.PyObject) !ResolvedEnum(E) {
     // Try as int first
     var v = c.PyLong_AsLong(obj);
     if (v == -1 and c.PyErr_Occurred() != null) {
@@ -120,24 +117,7 @@ pub fn pyToEnum(comptime E: type, obj: *c.PyObject) !E {
         }
     }
 
-    // Validate against declared enum values
-    const EI = getEnumInfo(E);
-    var matched = false;
-    var out: E = @fromBackingInt(0);
-    inline for (EI.field_values) |field_value| {
-        if (v == field_value) {
-            matched = true;
-            out = @fromBackingInt(field_value);
-        }
-    }
-    if (!matched) {
-        var buf: [128]u8 = undefined;
-        const name = enums.pythonName(E);
-        const msg = std.mem.printSentinel(&buf, "Invalid {s} value", .{name}, 0) catch "Invalid enum value";
-        c.PyErr_SetString(c.PyExc_ValueError, msg.ptr);
-        return error.InvalidValue;
-    }
-    return out;
+    return longToEnum(E, v);
 }
 
 /// Returns the tag enum type of a union(enum).
@@ -147,37 +127,6 @@ fn TagOf(comptime U: type) type {
         @compileError("Type " ++ @typeName(U) ++ " is not a tagged union");
     }
     return ti.@"union".tag_type.?;
-}
-
-/// Converts a Python object (IntEnum or int) to the tag of a union(enum).
-pub fn pyToUnionTag(comptime U: type, obj: *c.PyObject) !TagOf(U) {
-    var v = c.PyLong_AsLong(obj);
-    if (v == -1 and c.PyErr_Occurred() != null) {
-        c.PyErr_Clear();
-        const value_attr = c.PyObject_GetAttrString(obj, "value");
-        if (value_attr == null) {
-            c.PyErr_SetString(c.PyExc_TypeError, "Enum must be an integer or IntEnum member");
-            return error.InvalidType;
-        }
-        defer c.Py_DecRef(value_attr);
-        v = c.PyLong_AsLong(value_attr);
-        if (v == -1 and c.PyErr_Occurred() != null) {
-            c.PyErr_SetString(c.PyExc_TypeError, "Failed to extract enum value");
-            return error.InvalidType;
-        }
-    }
-
-    const EI = getEnumInfo(U);
-    inline for (EI.field_values) |field_value| {
-        if (v == field_value) {
-            return @fromBackingInt(field_value);
-        }
-    }
-    var buf: [128]u8 = undefined;
-    const name = enums.pythonName(U);
-    const msg = std.mem.printSentinel(&buf, "Invalid {s} value", .{name}, 0) catch "Invalid enum value";
-    c.PyErr_SetString(c.PyExc_ValueError, msg.ptr);
-    return error.InvalidValue;
 }
 
 /// Resolves the underlying enum type of `T`: itself if an enum, its tag type if a union.
@@ -190,10 +139,17 @@ fn ResolvedEnum(comptime T: type) type {
 }
 
 /// Parses an optional enum kwarg: `defaults.missing` when it was not passed, `defaults.none`
-/// when it was passed as `None`. Sets a Python exception on failure and returns an error.
-pub fn pyToEnumOpt(comptime E: type, obj: ?*c.PyObject, defaults: struct { missing: E, none: E }) !E {
+/// when it was passed as `None` (or raises ValueError when `defaults.none` is `null`).
+/// Sets a Python exception on failure and returns an error.
+pub fn pyToEnumOpt(comptime E: type, obj: ?*c.PyObject, defaults: struct { missing: E, none: ?E }) !E {
     const o = obj orelse return defaults.missing;
-    if (o == c.Py_None()) return defaults.none;
+    if (o == c.Py_None()) {
+        return defaults.none orelse {
+            const msg = comptime "Expected " ++ enums.pythonName(E) ++ " enum, got None";
+            c.PyErr_SetString(c.PyExc_ValueError, msg.ptr);
+            return error.InvalidValue;
+        };
+    }
     return pyToEnum(E, o);
 }
 
@@ -205,9 +161,7 @@ pub fn longToEnum(comptime T: type, value: c_long) !ResolvedEnum(T) {
             return @fromBackingInt(field_value);
         }
     }
-    var buf: [128]u8 = undefined;
-    const name = enums.pythonName(T);
-    const msg = std.mem.printSentinel(&buf, "Invalid {s} value", .{name}, 0) catch "Invalid enum value";
+    const msg = comptime "Invalid " ++ enums.pythonName(T) ++ " value";
     c.PyErr_SetString(c.PyExc_ValueError, msg.ptr);
     return error.InvalidValue;
 }

@@ -14,7 +14,7 @@ const PyImage = @import("../PyImage.zig");
 
 // Import the ImageObject type from parent
 const ImageObject = @import("../image.zig").ImageObject;
-const getImageType = @import("../image.zig").getImageType;
+const ImageType = &@import("../image.zig").ImageType;
 
 const BufferExtra = extern struct {
     shape: [3]c.Py_ssize_t,
@@ -289,7 +289,7 @@ pub fn image_from_numpy(_: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject)
         return null;
     }
 
-    const self = @as(?*ImageObject, @ptrCast(c.PyType_GenericAlloc(@ptrCast(getImageType()), 0))) orelse return null;
+    const self = @as(?*ImageObject, @ptrCast(c.PyType_GenericAlloc(@ptrCast(ImageType), 0))) orelse return null;
 
     return switch (channels) {
         1 => imageFromNumpyHelper(u8, self, array_obj, &buffer, rows, cols, row_stride_pixels),

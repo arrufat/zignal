@@ -119,10 +119,7 @@ fn similarity_repr(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
 
 // bias getter generated via generic helper
 
-var similarity_methods = [_]c.PyMethodDef{
-    .{ .ml_name = "project", .ml_meth = @ptrCast(&similarity_project), .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS, .ml_doc = "Transform point(s). Accepts (x,y) tuple or list of tuples." },
-    .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
-};
+var similarity_methods = python.toPyMethodDefArray(&similarity_methods_metadata);
 
 pub const similarity_properties_metadata = [_]python.PropertyWithMetadata{
     .{
@@ -261,10 +258,7 @@ fn affine_repr(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
 
 // bias getter generated via generic helper
 
-var affine_methods = [_]c.PyMethodDef{
-    .{ .ml_name = "project", .ml_meth = @ptrCast(&affine_project), .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS, .ml_doc = "Transform point(s). Accepts (x,y) tuple or list of tuples." },
-    .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
-};
+var affine_methods = python.toPyMethodDefArray(&affine_methods_metadata);
 
 pub const affine_properties_metadata = [_]python.PropertyWithMetadata{
     .{
@@ -415,9 +409,7 @@ fn projective_inverse(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?
     // Compute inverse
     const transform = ProjectiveTransform(f64){ .matrix = matrix };
     const inverse_transform = transform.inv() orelse {
-        const none = c.Py_None();
-        c.Py_IncRef(none);
-        return none;
+        return python.none();
     };
 
     // Create new ProjectiveTransform object
@@ -446,11 +438,7 @@ fn projective_repr(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
 // Property getter for matrix
 // matrix getter generated via generic helper
 
-var projective_methods = [_]c.PyMethodDef{
-    .{ .ml_name = "project", .ml_meth = @ptrCast(&projective_project), .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS, .ml_doc = "Transform point(s). Accepts (x,y) tuple or list of tuples." },
-    .{ .ml_name = "inv", .ml_meth = @ptrCast(&projective_inverse), .ml_flags = c.METH_NOARGS, .ml_doc = "Get inverse transform, or None if not invertible." },
-    .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
-};
+var projective_methods = python.toPyMethodDefArray(&projective_methods_metadata);
 
 pub const projective_properties_metadata = [_]python.PropertyWithMetadata{
     .{
@@ -483,53 +471,70 @@ pub var ProjectiveTransformType = python.buildTypeObject(.{
 // STUB GENERATION METADATA
 // ============================================================================
 
-pub const similarity_methods_metadata = [_]stub_metadata.MethodInfo{
+pub const similarity_methods_metadata = [_]python.MethodWithMetadata{
+    .{
+        .name = "project",
+        .meth = @ptrCast(&similarity_project),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS,
+        .params = "self, points: tuple[float, float] | list[tuple[float, float]]",
+        .returns = "tuple[float, float] | list[tuple[float, float]]",
+        .doc = "Transform point(s). Returns same type as input.",
+    },
+};
+
+pub const similarity_special_methods_metadata = [_]stub_metadata.MethodInfo{
     .{
         .name = "__init__",
         .params = "self, from_points: list[tuple[float, float]], to_points: list[tuple[float, float]]",
         .returns = "None",
         .doc = "Create similarity transform from point correspondences.",
     },
+};
+
+pub const affine_methods_metadata = [_]python.MethodWithMetadata{
     .{
         .name = "project",
+        .meth = @ptrCast(&affine_project),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS,
         .params = "self, points: tuple[float, float] | list[tuple[float, float]]",
         .returns = "tuple[float, float] | list[tuple[float, float]]",
         .doc = "Transform point(s). Returns same type as input.",
     },
 };
 
-pub const affine_methods_metadata = [_]stub_metadata.MethodInfo{
+pub const affine_special_methods_metadata = [_]stub_metadata.MethodInfo{
     .{
         .name = "__init__",
         .params = "self, from_points: list[tuple[float, float]], to_points: list[tuple[float, float]]",
         .returns = "None",
         .doc = "Create affine transform from point correspondences.",
     },
-    .{
-        .name = "project",
-        .params = "self, points: tuple[float, float] | list[tuple[float, float]]",
-        .returns = "tuple[float, float] | list[tuple[float, float]]",
-        .doc = "Transform point(s). Returns same type as input.",
-    },
 };
 
-pub const projective_methods_metadata = [_]stub_metadata.MethodInfo{
-    .{
-        .name = "__init__",
-        .params = "self, from_points: list[tuple[float, float]], to_points: list[tuple[float, float]]",
-        .returns = "None",
-        .doc = "Create projective transform from point correspondences.",
-    },
+pub const projective_methods_metadata = [_]python.MethodWithMetadata{
     .{
         .name = "project",
+        .meth = @ptrCast(&projective_project),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS,
         .params = "self, points: tuple[float, float] | list[tuple[float, float]]",
         .returns = "tuple[float, float] | list[tuple[float, float]]",
         .doc = "Transform point(s). Returns same type as input.",
     },
     .{
         .name = "inv",
+        .meth = @ptrCast(&projective_inverse),
+        .flags = c.METH_NOARGS,
         .params = "self",
         .returns = "ProjectiveTransform | None",
         .doc = "Get inverse transform, or None if not invertible.",
+    },
+};
+
+pub const projective_special_methods_metadata = [_]stub_metadata.MethodInfo{
+    .{
+        .name = "__init__",
+        .params = "self, from_points: list[tuple[float, float]], to_points: list[tuple[float, float]]",
+        .returns = "None",
+        .doc = "Create projective transform from point correspondences.",
     },
 };

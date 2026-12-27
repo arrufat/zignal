@@ -178,8 +178,7 @@ fn get_min(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObje
     if (self.has_min) {
         return python.create(self.min);
     } else {
-        c.Py_IncRef(c.Py_None());
-        return c.Py_None();
+        return python.none();
     }
 }
 
@@ -189,8 +188,7 @@ fn get_max(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObje
     if (self.has_max) {
         return python.create(self.max);
     } else {
-        c.Py_IncRef(c.Py_None());
-        return c.Py_None();
+        return python.none();
     }
 }
 
@@ -224,39 +222,7 @@ pub const colormap_doc =
     \\```
 ;
 
-var colormap_methods = [_]c.PyMethodDef{
-    .{
-        .ml_name = "jet",
-        .ml_meth = @ptrCast(&colormap_jet),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
-        .ml_doc = "Create jet colormap configuration.\n\nArgs:\n    min: Minimum value (optional)\n    max: Maximum value (optional)",
-    },
-    .{
-        .ml_name = "heat",
-        .ml_meth = @ptrCast(&colormap_heat),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
-        .ml_doc = "Create heat colormap configuration.\n\nArgs:\n    min: Minimum value (optional)\n    max: Maximum value (optional)",
-    },
-    .{
-        .ml_name = "turbo",
-        .ml_meth = @ptrCast(&colormap_turbo),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
-        .ml_doc = "Create turbo colormap configuration.\n\nArgs:\n    min: Minimum value (optional)\n    max: Maximum value (optional)",
-    },
-    .{
-        .ml_name = "viridis",
-        .ml_meth = @ptrCast(&colormap_viridis),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
-        .ml_doc = "Create viridis colormap configuration.\n\nArgs:\n    min: Minimum value (optional)\n    max: Maximum value (optional)",
-    },
-    .{
-        .ml_name = "inferno",
-        .ml_meth = @ptrCast(&colormap_inferno),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
-        .ml_doc = "Create inferno colormap configuration.\n\nArgs:\n    min: Minimum value (optional)\n    max: Maximum value (optional)",
-    },
-    .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
-};
+var colormap_methods = python.toPyMethodDefArray(&colormap_methods_metadata);
 
 var colormap_getset = python.toPyGetSetDefArray(&colormap_properties_metadata);
 
@@ -300,33 +266,43 @@ pub const colormap_properties_metadata = [_]python.PropertyWithMetadata{
     },
 };
 
-pub const colormap_methods_metadata = [_]stub_metadata.MethodInfo{
+pub const colormap_methods_metadata = [_]python.MethodWithMetadata{
     .{
         .name = "jet",
+        .meth = @ptrCast(&colormap_jet),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "min: float | None = None, max: float | None = None",
         .returns = "Colormap",
         .doc = "Create jet colormap configuration.",
     },
     .{
         .name = "heat",
+        .meth = @ptrCast(&colormap_heat),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "min: float | None = None, max: float | None = None",
         .returns = "Colormap",
         .doc = "Create heat colormap configuration.",
     },
     .{
         .name = "turbo",
+        .meth = @ptrCast(&colormap_turbo),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "min: float | None = None, max: float | None = None",
         .returns = "Colormap",
         .doc = "Create turbo colormap configuration.",
     },
     .{
         .name = "viridis",
+        .meth = @ptrCast(&colormap_viridis),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "min: float | None = None, max: float | None = None",
         .returns = "Colormap",
         .doc = "Create viridis colormap configuration.",
     },
     .{
         .name = "inferno",
+        .meth = @ptrCast(&colormap_inferno),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "min: float | None = None, max: float | None = None",
         .returns = "Colormap",
         .doc = "Create inferno colormap configuration.",
@@ -341,19 +317,6 @@ pub const colormap_special_methods_metadata = [_]stub_metadata.MethodInfo{
         .doc = null,
     },
 };
-
-/// Registers the Colormap type with the module.
-pub fn registerColormap(module: *c.PyObject) !void {
-    if (c.PyType_Ready(&ColormapType) < 0) {
-        return error.TypeInitFailed;
-    }
-
-    c.Py_IncRef(@ptrCast(&ColormapType));
-    if (c.PyModule_AddObject(module, "Colormap", @ptrCast(&ColormapType)) < 0) {
-        c.Py_DecRef(@ptrCast(&ColormapType));
-        return error.ModuleAddFailed;
-    }
-}
 
 // ============================================================================
 // Helper to convert Python ColormapObject to Zig Colormap union

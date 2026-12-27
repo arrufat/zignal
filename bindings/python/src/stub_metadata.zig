@@ -82,16 +82,6 @@ pub const EnumInfo = struct {
     value_docs: ?[]const EnumValueDoc = null,
 };
 
-/// Complete module metadata.
-pub const ModuleInfo = struct {
-    /// Module-level functions.
-    functions: []const FunctionInfo = &.{},
-    /// Classes defined in the module.
-    classes: []const ClassInfo = &.{},
-    /// Enums defined in the module.
-    enums: []const EnumInfo = &.{},
-};
-
 /// Extracts the MethodInfo array from a MethodWithMetadata array.
 pub fn extractMethodInfo(
     comptime methods: []const python.MethodWithMetadata,
