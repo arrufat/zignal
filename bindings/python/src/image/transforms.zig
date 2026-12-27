@@ -10,6 +10,7 @@ const enum_utils = @import("../enum_utils.zig");
 const moveImageToPython = @import("../image.zig").moveImageToPython;
 const ImageObject = @import("../image.zig").ImageObject;
 const ImageType = &@import("../image.zig").ImageType;
+const PyImage = @import("../PyImage.zig").PyImage;
 const python = @import("../python.zig");
 const allocator = python.allocator;
 const c = python.c;
@@ -59,6 +60,36 @@ fn image_reshape(self: *ImageObject, rows: u32, cols: u32, method: Interpolation
     }.apply);
 }
 
+fn parseShapeTuple(obj: ?*c.PyObject, comptime err_msg: []const u8) !struct { u32, u32 } {
+    if (obj == null or c.PyTuple_Check(obj) == 0) {
+        python.setTypeError(err_msg, obj);
+        return error.InvalidShape;
+    }
+    if (c.PyTuple_Size(obj) != 2) {
+        python.setValueError(err_msg, .{});
+        return error.InvalidShape;
+    }
+    const rows = python.parse(c_long, c.PyTuple_GetItem(obj, 0)) catch return error.InvalidShape;
+    const cols = python.parse(c_long, c.PyTuple_GetItem(obj, 1)) catch return error.InvalidShape;
+    return .{
+        python.validatePositive(u32, rows, "Rows") catch return error.InvalidShape,
+        python.validatePositive(u32, cols, "Cols") catch return error.InvalidShape,
+    };
+}
+
+fn parseSquareOrShape(obj: ?*c.PyObject, comptime name: []const u8) !struct { u32, u32 } {
+    if (obj != null and c.PyLong_Check(obj) != 0) {
+        const sq_raw = python.parse(c_long, obj) catch return error.InvalidShape;
+        const sq = python.validatePositive(u32, sq_raw, name) catch return error.InvalidShape;
+        return .{ sq, sq };
+    }
+    if (obj != null and c.PyTuple_Check(obj) != 0) {
+        return parseShapeTuple(obj, "size must be a 2-tuple of (rows, cols)");
+    }
+    python.setTypeError("int or 2-tuple of (rows, cols)", obj);
+    return error.InvalidShape;
+}
+
 fn image_letterbox_shape(self: *ImageObject, rows: u32, cols: u32, method: Interpolation) !*ImageObject {
     python.ensureInitialized(self, "py_image", "Image not initialized") catch return error.ImageNotInitialized;
     return self.py_image.?.dispatch(.{ rows, cols, method }, struct {
@@ -68,10 +99,6 @@ fn image_letterbox_shape(self: *ImageObject, rows: u32, cols: u32, method: Inter
             return moveImageToPython(out) orelse error.OutOfMemory;
         }
     }.apply);
-}
-
-fn image_letterbox_square(self: *ImageObject, size: u32, method: Interpolation) !*ImageObject {
-    return image_letterbox_shape(self, size, size, method);
 }
 
 // Transform functions
@@ -123,30 +150,7 @@ pub fn image_resize(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObje
         };
         return @ptrCast(result);
     } else if (c.PyTuple_Check(shape_or_scale) != 0) {
-        // It's a tuple of dimensions
-        if (c.PyTuple_Size(shape_or_scale) != 2) {
-            python.setValueError("Size must be a 2-tuple of (rows, cols)", .{});
-            return null;
-        }
-
-        const rows_obj = c.PyTuple_GetItem(shape_or_scale, 0);
-        const cols_obj = c.PyTuple_GetItem(shape_or_scale, 1);
-
-        const rows = c.PyLong_AsLong(rows_obj);
-        if (rows == -1 and c.PyErr_Occurred() != null) {
-            python.setTypeError("integer", rows_obj);
-            return null;
-        }
-
-        const cols = c.PyLong_AsLong(cols_obj);
-        if (cols == -1 and c.PyErr_Occurred() != null) {
-            python.setTypeError("integer", cols_obj);
-            return null;
-        }
-
-        const rows_pos = python.validatePositive(u32, rows, "Rows") catch return null;
-        const cols_pos = python.validatePositive(u32, cols, "Cols") catch return null;
-
+        const rows_pos, const cols_pos = parseShapeTuple(shape_or_scale, "Size must be a 2-tuple of (rows, cols)") catch return null;
         const result = image_reshape(self, rows_pos, cols_pos, method) catch |err| {
             python.mapZigError(err, "image reshape");
             return null;
@@ -193,53 +197,12 @@ pub fn image_letterbox(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyO
     const tag_letterbox = enum_utils.longToEnum(Interpolation, method_value) catch return null;
     const method = tagToInterpolation(tag_letterbox);
 
-    // Check if argument is a number (square) or tuple (dimensions)
-    if (c.PyLong_Check(size) != 0) {
-        // It's an integer for square letterbox
-        const square_size = c.PyLong_AsLong(size);
-        if (square_size == -1 and c.PyErr_Occurred() != null) {
-            return null;
-        }
-        const size_pos = python.validatePositive(u32, square_size, "Size") catch return null;
-        const result = image_letterbox_square(self, size_pos, method) catch |err| {
-            python.mapZigError(err, "letterbox");
-            return null;
-        };
-        return @ptrCast(result);
-    } else if (c.PyTuple_Check(size) != 0) {
-        // It's a tuple for dimensions
-        if (c.PyTuple_Size(size) != 2) {
-            python.setValueError("size must be a 2-tuple of (rows, cols)", .{});
-            return null;
-        }
-
-        const rows_obj = c.PyTuple_GetItem(size, 0);
-        const cols_obj = c.PyTuple_GetItem(size, 1);
-
-        if (c.PyLong_Check(rows_obj) == 0 or c.PyLong_Check(cols_obj) == 0) {
-            python.setTypeError("2-tuple", size);
-            return null;
-        }
-
-        const rows = c.PyLong_AsLong(rows_obj);
-        const cols = c.PyLong_AsLong(cols_obj);
-
-        if ((rows == -1 or cols == -1) and c.PyErr_Occurred() != null) {
-            return null;
-        }
-
-        const rows_pos = python.validatePositive(u32, rows, "Rows") catch return null;
-        const cols_pos = python.validatePositive(u32, cols, "Cols") catch return null;
-
-        const result = image_letterbox_shape(self, rows_pos, cols_pos, method) catch |err| {
-            python.mapZigError(err, "letterbox");
-            return null;
-        };
-        return @ptrCast(result);
-    } else {
-        c.PyErr_SetString(c.PyExc_TypeError, "letterbox() argument must be an integer (square) or tuple (rows, cols)");
+    const rows_pos, const cols_pos = parseSquareOrShape(size, "Size") catch return null;
+    const result = image_letterbox_shape(self, rows_pos, cols_pos, method) catch |err| {
+        python.mapZigError(err, "letterbox");
         return null;
-    }
+    };
+    return @ptrCast(result);
 }
 
 pub const image_rotate_doc =
@@ -364,25 +327,7 @@ pub fn image_warp(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     var out_cols = self.py_image.?.cols();
 
     if (shape_obj != null and shape_obj != c.Py_None()) {
-        // Parse shape tuple
-        if (c.PyTuple_Check(shape_obj) == 0) {
-            c.PyErr_SetString(c.PyExc_TypeError, "shape must be a 2-tuple of (rows, cols)");
-            return null;
-        }
-
-        if (c.PyTuple_Size(shape_obj) != 2) {
-            c.PyErr_SetString(c.PyExc_ValueError, "shape must be a 2-tuple of (rows, cols)");
-            return null;
-        }
-
-        const rows_obj = c.PyTuple_GetItem(shape_obj, 0);
-        const cols_obj = c.PyTuple_GetItem(shape_obj, 1);
-
-        const rows_val = python.parse(c_long, rows_obj) catch return null;
-        const cols_val = python.parse(c_long, cols_obj) catch return null;
-
-        out_rows = python.validatePositive(u32, rows_val, "rows") catch return null;
-        out_cols = python.validatePositive(u32, cols_val, "cols") catch return null;
+        out_rows, out_cols = parseShapeTuple(shape_obj, "shape must be a 2-tuple of (rows, cols)") catch return null;
     }
 
     const TransformKind = enum { similarity, affine, projective };
@@ -433,21 +378,22 @@ pub const image_flip_left_right_doc =
     \\```
 ;
 
-pub fn image_flip_left_right(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const self = python.safeCast(ImageObject, self_obj);
-    python.ensureInitialized(self, "py_image", "Image not initialized") catch return null;
-
-    return self.py_image.?.dispatch(.{}, struct {
+fn flipImage(self_obj: ?*c.PyObject, comptime method: []const u8) ?*c.PyObject {
+    const pimg = python.unwrap(ImageObject, "py_image", self_obj, "Image") orelse return null;
+    return pimg.dispatch(.{}, struct {
         fn apply(img: anytype) ?*c.PyObject {
             const out = @TypeOf(img.*).initLike(allocator, img.*) catch |err| {
                 python.mapZigError(err, "flip image");
                 return null;
             };
-            python.withoutGil(@TypeOf(img.*).flipLeftRightInto, .{ img.*, python.io, out });
+            python.withoutGil(@field(@TypeOf(img.*), method), .{ img.*, python.io, out });
             return @ptrCast(moveImageToPython(out) orelse return null);
         }
     }.apply);
+}
+
+pub fn image_flip_left_right(self_obj: ?*c.PyObject, _: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    return flipImage(self_obj, "flipLeftRightInto");
 }
 
 pub const image_flip_top_bottom_doc =
@@ -459,21 +405,8 @@ pub const image_flip_top_bottom_doc =
     \\```
 ;
 
-pub fn image_flip_top_bottom(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const self = python.safeCast(ImageObject, self_obj);
-    python.ensureInitialized(self, "py_image", "Image not initialized") catch return null;
-
-    return self.py_image.?.dispatch(.{}, struct {
-        fn apply(img: anytype) ?*c.PyObject {
-            const out = @TypeOf(img.*).initLike(allocator, img.*) catch |err| {
-                python.mapZigError(err, "flip image");
-                return null;
-            };
-            python.withoutGil(@TypeOf(img.*).flipTopBottomInto, .{ img.*, python.io, out });
-            return @ptrCast(moveImageToPython(out) orelse return null);
-        }
-    }.apply);
+pub fn image_flip_top_bottom(self_obj: ?*c.PyObject, _: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    return flipImage(self_obj, "flipTopBottomInto");
 }
 
 pub const image_crop_doc =
@@ -587,42 +520,7 @@ pub fn image_extract(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObj
     var out_cols: u32 = @round(rect.width());
 
     if (size_obj != null and size_obj != c.Py_None()) {
-        // Accept either an integer (square) or a tuple (rows, cols)
-        if (c.PyLong_Check(size_obj) != 0) {
-            const square = c.PyLong_AsLong(size_obj);
-            if (square == -1 and c.PyErr_Occurred() != null) {
-                return null;
-            }
-            const sq = python.validatePositive(u32, square, "size") catch return null;
-            out_rows = sq;
-            out_cols = sq;
-        } else if (c.PyTuple_Check(size_obj) != 0) {
-            if (c.PyTuple_Size(size_obj) != 2) {
-                python.setValueError("size must be a 2-tuple of (rows, cols)", .{});
-                return null;
-            }
-
-            const rows_obj = c.PyTuple_GetItem(size_obj, 0);
-            const cols_obj = c.PyTuple_GetItem(size_obj, 1);
-
-            const rows = c.PyLong_AsLong(rows_obj);
-            if (rows == -1 and c.PyErr_Occurred() != null) {
-                python.setTypeError("integer", rows_obj);
-                return null;
-            }
-
-            const cols = c.PyLong_AsLong(cols_obj);
-            if (cols == -1 and c.PyErr_Occurred() != null) {
-                python.setTypeError("integer", cols_obj);
-                return null;
-            }
-
-            out_rows = python.validatePositive(u32, rows, "Rows") catch return null;
-            out_cols = python.validatePositive(u32, cols, "Cols") catch return null;
-        } else {
-            python.setTypeError("int or tuple", size_obj);
-            return null;
-        }
+        out_rows, out_cols = parseSquareOrShape(size_obj, "size") catch return null;
     }
 
     return self.py_image.?.dispatch(.{ rect, angle, out_rows, out_cols, method, border }, struct {
@@ -705,80 +603,27 @@ pub fn image_insert(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObje
     if (!validateF32(angle, "Angle")) return null;
 
     // Variant-aware in-place insert
+    const src_pimg = source.py_image orelse {
+        python.setTypeError("initialized Image", source_obj);
+        return null;
+    };
+    const angle_f32: f32 = @floatCast(angle);
     switch (self.py_image.?.data) {
-        .gray => |*dst| {
-            const src_pimg = source.py_image orelse {
-                python.setTypeError("initialized Image", source_obj);
-                return null;
-            };
+        inline else => |*dst, dst_tag| {
+            const DstPixel = PyImage.PixelType(dst_tag);
             switch (src_pimg.data) {
-                .gray => |img| dst.insert(python.io, img, rect, @floatCast(angle), method, blend_mode),
-                .rgb => |img| {
-                    var src_converted = img.convert(python.io, allocator, u8) catch |err| {
-                        python.mapZigError(err, "convert image");
-                        return null;
-                    };
-                    defer src_converted.deinit(allocator);
-                    dst.insert(python.io, src_converted, rect, @floatCast(angle), method, blend_mode);
+                inline else => |src_img, src_tag| {
+                    if (src_tag == dst_tag) {
+                        python.withoutGil(@TypeOf(dst.*).insert, .{ dst, python.io, src_img, rect, angle_f32, method, blend_mode });
+                    } else {
+                        var src_converted = python.withoutGil(@TypeOf(src_img).convert, .{ src_img, python.io, allocator, DstPixel }) catch |err| {
+                            python.mapZigError(err, "convert image");
+                            return null;
+                        };
+                        defer src_converted.deinit(allocator);
+                        python.withoutGil(@TypeOf(dst.*).insert, .{ dst, python.io, src_converted, rect, angle_f32, method, blend_mode });
+                    }
                 },
-                .rgba => |img| {
-                    var src_converted = img.convert(python.io, allocator, u8) catch |err| {
-                        python.mapZigError(err, "convert image");
-                        return null;
-                    };
-                    defer src_converted.deinit(allocator);
-                    dst.insert(python.io, src_converted, rect, @floatCast(angle), method, blend_mode);
-                },
-            }
-        },
-        .rgb => |*dst| {
-            const src_pimg = source.py_image orelse {
-                python.setTypeError("initialized Image", source_obj);
-                return null;
-            };
-            switch (src_pimg.data) {
-                .gray => |img| {
-                    var src_converted = img.convert(python.io, allocator, Rgb) catch |err| {
-                        python.mapZigError(err, "convert image");
-                        return null;
-                    };
-                    defer src_converted.deinit(allocator);
-                    dst.insert(python.io, src_converted, rect, @floatCast(angle), method, blend_mode);
-                },
-                .rgb => |img| dst.insert(python.io, img, rect, @floatCast(angle), method, blend_mode),
-                .rgba => |img| {
-                    var src_converted = img.convert(python.io, allocator, Rgb) catch |err| {
-                        python.mapZigError(err, "convert image");
-                        return null;
-                    };
-                    defer src_converted.deinit(allocator);
-                    dst.insert(python.io, src_converted, rect, @floatCast(angle), method, blend_mode);
-                },
-            }
-        },
-        .rgba => |*dst| {
-            const src_pimg = source.py_image orelse {
-                python.setTypeError("initialized Image", source_obj);
-                return null;
-            };
-            switch (src_pimg.data) {
-                .gray => |img| {
-                    var src_converted = img.convert(python.io, allocator, Rgba) catch |err| {
-                        python.mapZigError(err, "convert image");
-                        return null;
-                    };
-                    defer src_converted.deinit(allocator);
-                    dst.insert(python.io, src_converted, rect, @floatCast(angle), method, blend_mode);
-                },
-                .rgb => |img| {
-                    var src_converted = img.convert(python.io, allocator, Rgba) catch |err| {
-                        python.mapZigError(err, "convert image");
-                        return null;
-                    };
-                    defer src_converted.deinit(allocator);
-                    dst.insert(python.io, src_converted, rect, @floatCast(angle), method, blend_mode);
-                },
-                .rgba => |img| dst.insert(python.io, img, rect, @floatCast(angle), method, blend_mode),
             }
         },
     }

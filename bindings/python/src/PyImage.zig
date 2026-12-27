@@ -14,6 +14,14 @@ pub const PyImage = @This();
 /// Pixel format, u8-backed for extern compatibility.
 pub const DType = enum(u8) { gray, rgb, rgba };
 
+pub fn PixelType(comptime dt: DType) type {
+    return switch (dt) {
+        .gray => u8,
+        .rgb => Rgb,
+        .rgba => Rgba,
+    };
+}
+
 pub const Variant = union(DType) {
     gray: Image(u8),
     rgb: Image(Rgb),
@@ -91,17 +99,17 @@ pub fn setPixelRgba(self: *PyImage, row: usize, col: usize, px: Rgba) void {
 /// Both images must have the same dimensions.
 pub fn copyFrom(self: *PyImage, src: PyImage) void {
     switch (self.data) {
-        .gray => |*dst_img| switch (src.data) {
-            .gray => |src_img| src_img.copy(dst_img.*),
-            inline else => |src_img| src_img.convertInto(python.io, u8, dst_img.*),
-        },
-        .rgb => |*dst_img| switch (src.data) {
-            .rgb => |src_img| src_img.copy(dst_img.*),
-            inline else => |src_img| src_img.convertInto(python.io, Rgb, dst_img.*),
-        },
-        .rgba => |*dst_img| switch (src.data) {
-            .rgba => |src_img| src_img.copy(dst_img.*),
-            inline else => |src_img| src_img.convertInto(python.io, Rgba, dst_img.*),
+        inline else => |*dst_img, dst_tag| {
+            const DstPixel = PixelType(dst_tag);
+            switch (src.data) {
+                inline else => |src_img, src_tag| {
+                    if (src_tag == dst_tag) {
+                        src_img.copy(dst_img.*);
+                    } else {
+                        src_img.convertInto(python.io, DstPixel, dst_img.*);
+                    }
+                },
+            }
         },
     }
 }

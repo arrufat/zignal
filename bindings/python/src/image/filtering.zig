@@ -66,7 +66,7 @@ pub fn image_apply_colormap(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*
 
     return self.py_image.?.dispatch(.{map}, struct {
         fn apply(img: anytype, m: zignal.image.Colormap) ?*c.PyObject {
-            const colored = img.applyColormap(allocator, m) catch |err| {
+            const colored = python.withoutGil(@TypeOf(img.*).applyColormap, .{ img.*, allocator, m }) catch |err| {
                 python.setZigError(err);
                 return null;
             };
@@ -172,9 +172,21 @@ pub const image_min_blur_doc =
     \\- Morphological erosion to remove "salt" noise or shrink bright speckles.
 ;
 
-pub fn image_min_blur(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(ImageObject, self_obj);
-    python.ensureInitialized(self, "py_image", "Image not initialized") catch return null;
+fn parseBorderMode(obj: ?*c.PyObject) !zignal.image.BorderMode {
+    return enum_utils.pyToEnumOpt(zignal.image.BorderMode, obj, .{
+        .missing = .mirror,
+        .none = null,
+    });
+}
+
+fn rankBlur(
+    comptime zig_method: []const u8,
+    comptime label: []const u8,
+    self_obj: ?*c.PyObject,
+    args: ?*c.PyObject,
+    kwds: ?*c.PyObject,
+) ?*c.PyObject {
+    const pimg = python.unwrap(ImageObject, "py_image", self_obj, "Image") orelse return null;
 
     const Params = struct {
         radius: c_long,
@@ -184,26 +196,19 @@ pub fn image_min_blur(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyOb
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
     const radius = python.validateNonNegative(u32, params.radius, "radius") catch return null;
-    var border = zignal.image.BorderMode.mirror;
-    if (params.border) |obj| {
-        if (obj == c.Py_None()) {
-            python.setValueError("border must be a BorderMode enum", .{});
-            return null;
-        }
-        border = enum_utils.pyToEnum(zignal.image.BorderMode, obj) catch return null;
-    }
+    const border = parseBorderMode(params.border) catch return null;
 
-    return self.py_image.?.dispatch(.{ radius, border }, struct {
+    return pimg.dispatch(.{ radius, border }, struct {
         fn apply(img: anytype, r: u32, b: zignal.image.BorderMode) ?*c.PyObject {
             var out = @TypeOf(img.*).initLike(allocator, img.*) catch {
                 python.setMemoryError("image operation");
                 return null;
             };
-            python.withoutGil(@TypeOf(img.*).minBlur, .{ img.*, python.io, allocator, out, @as(usize, @intCast(r)), b }) catch |err| {
+            python.withoutGil(@field(@TypeOf(img.*), zig_method), .{ img.*, python.io, allocator, out, @as(usize, @intCast(r)), b }) catch |err| {
                 out.deinit(allocator);
                 switch (err) {
                     error.InvalidRadius => python.setValueError("radius must be > 0", .{}),
-                    error.UnsupportedPixelType => python.setValueError("min blur requires u8, RGB, or RGBA images", .{}),
+                    error.UnsupportedPixelType => python.setValueError(label ++ " requires u8, RGB, or RGBA images", .{}),
                     else => python.setMemoryError("image operation"),
                 }
                 return null;
@@ -211,6 +216,10 @@ pub fn image_min_blur(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyOb
             return @ptrCast(moveImageToPython(out) orelse return null);
         }
     }.apply);
+}
+
+pub fn image_min_blur(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    return rankBlur("minBlur", "min blur", self_obj, args, kwds);
 }
 
 pub const image_max_blur_doc =
@@ -225,44 +234,7 @@ pub const image_max_blur_doc =
 ;
 
 pub fn image_max_blur(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(ImageObject, self_obj);
-    python.ensureInitialized(self, "py_image", "Image not initialized") catch return null;
-
-    const Params = struct {
-        radius: c_long,
-        border: ?*c.PyObject = null,
-    };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
-
-    const radius = python.validateNonNegative(u32, params.radius, "radius") catch return null;
-    var border = zignal.image.BorderMode.mirror;
-    if (params.border) |obj| {
-        if (obj == c.Py_None()) {
-            python.setValueError("border must be a BorderMode enum", .{});
-            return null;
-        }
-        border = enum_utils.pyToEnum(zignal.image.BorderMode, obj) catch return null;
-    }
-
-    return self.py_image.?.dispatch(.{ radius, border }, struct {
-        fn apply(img: anytype, r: u32, b: zignal.image.BorderMode) ?*c.PyObject {
-            var out = @TypeOf(img.*).initLike(allocator, img.*) catch {
-                python.setMemoryError("image operation");
-                return null;
-            };
-            python.withoutGil(@TypeOf(img.*).maxBlur, .{ img.*, python.io, allocator, out, @as(usize, @intCast(r)), b }) catch |err| {
-                out.deinit(allocator);
-                switch (err) {
-                    error.InvalidRadius => python.setValueError("radius must be > 0", .{}),
-                    error.UnsupportedPixelType => python.setValueError("max blur requires u8, RGB, or RGBA images", .{}),
-                    else => python.setMemoryError("image operation"),
-                }
-                return null;
-            };
-            return @ptrCast(moveImageToPython(out) orelse return null);
-        }
-    }.apply);
+    return rankBlur("maxBlur", "max blur", self_obj, args, kwds);
 }
 
 pub const image_midpoint_blur_doc =
@@ -277,44 +249,7 @@ pub const image_midpoint_blur_doc =
 ;
 
 pub fn image_midpoint_blur(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(ImageObject, self_obj);
-    python.ensureInitialized(self, "py_image", "Image not initialized") catch return null;
-
-    const Params = struct {
-        radius: c_long,
-        border: ?*c.PyObject = null,
-    };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
-
-    const radius = python.validateNonNegative(u32, params.radius, "radius") catch return null;
-    var border = zignal.image.BorderMode.mirror;
-    if (params.border) |obj| {
-        if (obj == c.Py_None()) {
-            python.setValueError("border must be a BorderMode enum", .{});
-            return null;
-        }
-        border = enum_utils.pyToEnum(zignal.image.BorderMode, obj) catch return null;
-    }
-
-    return self.py_image.?.dispatch(.{ radius, border }, struct {
-        fn apply(img: anytype, r: u32, b: zignal.image.BorderMode) ?*c.PyObject {
-            var out = @TypeOf(img.*).initLike(allocator, img.*) catch {
-                python.setMemoryError("image operation");
-                return null;
-            };
-            python.withoutGil(@TypeOf(img.*).midpointBlur, .{ img.*, python.io, allocator, out, @as(usize, @intCast(r)), b }) catch |err| {
-                out.deinit(allocator);
-                switch (err) {
-                    error.InvalidRadius => python.setValueError("radius must be > 0", .{}),
-                    error.UnsupportedPixelType => python.setValueError("midpoint blur requires u8, RGB, or RGBA images", .{}),
-                    else => python.setMemoryError("image operation"),
-                }
-                return null;
-            };
-            return @ptrCast(moveImageToPython(out) orelse return null);
-        }
-    }.apply);
+    return rankBlur("midpointBlur", "midpoint blur", self_obj, args, kwds);
 }
 
 pub const image_percentile_blur_doc =
@@ -350,14 +285,7 @@ pub fn image_percentile_blur(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?
 
     const radius = python.validateNonNegative(u32, params.radius, "radius") catch return null;
     const percentile_value = python.validateRange(f64, params.percentile, 0.0, 1.0, "percentile") catch return null;
-    var border_mode = zignal.image.BorderMode.mirror;
-    if (params.border) |obj| {
-        if (obj == c.Py_None()) {
-            python.setValueError("border must be a BorderMode enum", .{});
-            return null;
-        }
-        border_mode = enum_utils.pyToEnum(zignal.image.BorderMode, obj) catch return null;
-    }
+    const border_mode = parseBorderMode(params.border) catch return null;
 
     return self.py_image.?.dispatch(.{ radius, percentile_value, border_mode }, struct {
         fn apply(img: anytype, r: u32, p: f64, b: zignal.image.BorderMode) ?*c.PyObject {
@@ -623,7 +551,11 @@ pub fn image_autocontrast(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.
                 return null;
             };
             // The cutoff was validated above.
-            out.autocontrast(c_off) catch unreachable;
+            python.withoutGil(struct {
+                fn run(im: anytype, co: f32) void {
+                    im.autocontrast(co) catch unreachable;
+                }
+            }.run, .{ &out, c_off });
             return @ptrCast(moveImageToPython(out) orelse return null);
         }
     }.apply);
@@ -1072,7 +1004,7 @@ pub fn image_blend(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObjec
     const overlay_img = rgbaOverlay(self_pimg.rows(), self_pimg.cols(), params.overlay) orelse return null;
     const blend_mode = enum_utils.pyToEnumOpt(zignal.Blending, params.mode, .{ .missing = .normal, .none = .normal }) catch return null;
     switch (self_pimg.data) {
-        inline else => |base_img| base_img.blend(overlay_img, blend_mode),
+        inline else => |base_img| python.withoutGil(@TypeOf(base_img).blend, .{ base_img, overlay_img, blend_mode }),
     }
 
     return python.none();
@@ -1120,7 +1052,7 @@ pub fn image_composite(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyO
             return null;
         },
     };
-    base_img.composite(overlay_img, op);
+    python.withoutGil(@TypeOf(base_img).composite, .{ base_img, overlay_img, op });
 
     return python.none();
 }

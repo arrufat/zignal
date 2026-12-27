@@ -117,13 +117,48 @@ const pca_fit_doc =
     \\```
 ;
 
-fn pca_fit(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+fn unwrapPca(self_obj: ?*c.PyObject) ?*Pca(f64) {
     const self = python.safeCast(PCAObject, self_obj);
-
-    if (self.pca_ptr == null) {
+    return self.pca_ptr orelse {
         python.setRuntimeError("PCA not initialized", .{});
         return null;
+    };
+}
+
+fn unwrapMatrix(matrix_obj: ?*c.PyObject) ?*Matrix(f64) {
+    if (python.typeOf(matrix_obj) != @as(*c.PyTypeObject, @ptrCast(&matrix.MatrixType))) {
+        python.setTypeError("Matrix object", matrix_obj);
+        return null;
     }
+    const matrix_struct = python.safeCast(matrix.MatrixObject, matrix_obj);
+    return matrix_struct.matrix_ptr orelse {
+        python.setValueError("Matrix is not initialized", .{});
+        return null;
+    };
+}
+
+fn parseFloatList(list_obj: ?*c.PyObject, comptime label: []const u8) ?[]f64 {
+    if (c.PyList_Check(list_obj) != 1) {
+        python.setTypeError("list of floats", list_obj);
+        return null;
+    }
+    const list_size: usize = @intCast(c.PyList_Size(list_obj));
+    const values = allocator.alloc(f64, list_size) catch {
+        python.setMemoryError(label);
+        return null;
+    };
+    for (values, 0..) |*slot, i| {
+        const item = c.PyList_GetItem(list_obj, @intCast(i));
+        slot.* = python.parse(f64, item) catch {
+            allocator.free(values);
+            return null;
+        };
+    }
+    return values;
+}
+
+fn pca_fit(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    const pca = unwrapPca(self_obj) orelse return null;
 
     // Parse arguments
     const Params = struct {
@@ -133,44 +168,20 @@ fn pca_fit(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callc
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    const matrix_obj = params.data;
-    const num_components = params.num_components;
-
-    // Check if matrix_obj is a Matrix
-    if (python.typeOf(matrix_obj) != @as(*c.PyTypeObject, @ptrCast(&matrix.MatrixType))) {
-        python.setTypeError("Matrix object", matrix_obj);
-        return null;
-    }
-
-    const matrix_struct = python.safeCast(matrix.MatrixObject, matrix_obj);
-    if (matrix_struct.matrix_ptr == null) {
-        python.setValueError("Matrix is not initialized", .{});
-        return null;
-    }
+    const matrix_ptr = unwrapMatrix(params.data) orelse return null;
 
     // Convert num_components to optional usize
-    const components: ?u32 = if (num_components < 0) null else @intCast(num_components);
+    const components: ?u32 = if (params.num_components < 0) null else @intCast(params.num_components);
 
     // Fit the PCA model
-    python.withoutGil(@TypeOf(self.pca_ptr.?.*).fit, .{ self.pca_ptr.?, python.io, matrix_struct.matrix_ptr.?.*, components }) catch |err| {
+    python.withoutGil(@TypeOf(pca.*).fit, .{ pca, python.io, matrix_ptr.*, components }) catch |err| {
         switch (err) {
-            error.NoVectors => {
-                python.setValueError("No data provided", .{});
-                return null;
-            },
-            error.InsufficientData => {
-                python.setValueError("Need at least 2 samples for PCA", .{});
-                return null;
-            },
-            error.InvalidComponents => {
-                python.setValueError("Number of components must be > 0", .{});
-                return null;
-            },
-            else => {
-                python.setRuntimeError("Failed to fit PCA model", .{});
-                return null;
-            },
+            error.NoVectors => python.setValueError("No data provided", .{}),
+            error.InsufficientData => python.setValueError("Need at least 2 samples for PCA", .{}),
+            error.InvalidComponents => python.setValueError("Number of components must be > 0", .{}),
+            else => python.setRuntimeError("Failed to fit PCA model", .{}),
         }
+        return null;
     };
 
     return python.none();
@@ -196,63 +207,24 @@ const pca_project_doc =
 ;
 
 fn pca_project(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(PCAObject, self_obj);
+    const pca = unwrapPca(self_obj) orelse return null;
 
-    if (self.pca_ptr == null) {
-        python.setRuntimeError("PCA not initialized", .{});
-        return null;
-    }
-
-    // Parse single argument: list of floats
     const Params = struct {
         vector: ?*c.PyObject,
     };
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    const list_obj = params.vector;
-
-    // Check if it's a list
-    if (c.PyList_Check(list_obj) != 1) {
-        python.setTypeError("list of floats", list_obj);
-        return null;
-    }
-
-    const pca = self.pca_ptr.?;
-    const list_size = c.PyList_Size(list_obj);
-
-    // Allocate temporary buffer for input vector
-    const vector = allocator.alloc(f64, @intCast(list_size)) catch {
-        python.setMemoryError("vector");
-        return null;
-    };
+    const vector = parseFloatList(params.vector, "vector") orelse return null;
     defer allocator.free(vector);
 
-    // Convert Python list to f64 array
-    for (0..@intCast(list_size)) |i| {
-        const item = c.PyList_GetItem(list_obj, @intCast(i));
-        const value = python.parse(f64, item) catch return null;
-        vector[i] = value;
-    }
-
-    // Project the vector
     const coeffs = pca.project(vector) catch |err| {
         switch (err) {
-            error.NotFitted => {
-                python.setRuntimeError("PCA has not been fitted yet", .{});
-                return null;
-            },
-            error.DimensionMismatch => {
-                var buf: [256]u8 = undefined;
-                const msg = std.mem.printSentinel(&buf, "Vector dimension ({}) doesn't match fitted data dimension ({})", .{ list_size, pca.dim }, 0) catch "Dimension mismatch";
-                python.setValueError("{s}", .{msg});
-                return null;
-            },
-            else => {
-                python.setRuntimeError("Failed to project vector", .{});
-                return null;
-            },
+            error.NotFitted => python.setRuntimeError("PCA has not been fitted yet", .{}),
+            error.DimensionMismatch => python.setValueError("Vector dimension ({}) doesn't match fitted data dimension ({})", .{ vector.len, pca.dim }),
+            else => python.setRuntimeError("Failed to project vector", .{}),
         }
+        return null;
     };
     defer allocator.free(coeffs);
 
@@ -279,78 +251,27 @@ const pca_transform_doc =
 ;
 
 fn pca_transform(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(PCAObject, self_obj);
+    const pca = unwrapPca(self_obj) orelse return null;
 
-    if (self.pca_ptr == null) {
-        python.setRuntimeError("PCA not initialized", .{});
-        return null;
-    }
-
-    // Parse single argument: Matrix
     const Params = struct {
         data: ?*c.PyObject,
     };
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    const matrix_obj = params.data;
+    const matrix_ptr = unwrapMatrix(params.data) orelse return null;
 
-    // Check if matrix_obj is a Matrix
-    if (python.typeOf(matrix_obj) != @as(*c.PyTypeObject, @ptrCast(&matrix.MatrixType))) {
-        python.setTypeError("Matrix object", matrix_obj);
-        return null;
-    }
-
-    const matrix_struct = python.safeCast(matrix.MatrixObject, matrix_obj);
-    if (matrix_struct.matrix_ptr == null) {
-        python.setValueError("Matrix is not initialized", .{});
-        return null;
-    }
-
-    // Transform the data
-    var transformed = python.withoutGil(@TypeOf(self.pca_ptr.?.*).transform, .{ self.pca_ptr.?.*, python.io, matrix_struct.matrix_ptr.?.* }) catch |err| {
+    const transformed = python.withoutGil(@TypeOf(pca.*).transform, .{ pca.*, python.io, matrix_ptr.* }) catch |err| {
         switch (err) {
-            error.NotFitted => {
-                python.setRuntimeError("PCA has not been fitted yet", .{});
-                return null;
-            },
-            error.DimensionMismatch => {
-                const pca = self.pca_ptr.?;
-                var buf: [256]u8 = undefined;
-                const msg = std.mem.printSentinel(&buf, "Data dimension ({}) doesn't match fitted data dimension ({})", .{ matrix_struct.matrix_ptr.?.cols, pca.dim }, 0) catch "Dimension mismatch";
-                python.setValueError("{s}", .{msg});
-                return null;
-            },
-            error.NoVectors => {
-                python.setValueError("No data provided", .{});
-                return null;
-            },
-            else => {
-                python.setRuntimeError("Failed to transform data", .{});
-                return null;
-            },
+            error.NotFitted => python.setRuntimeError("PCA has not been fitted yet", .{}),
+            error.DimensionMismatch => python.setValueError("Data dimension ({}) doesn't match fitted data dimension ({})", .{ matrix_ptr.cols, pca.dim }),
+            error.NoVectors => python.setValueError("No data provided", .{}),
+            else => python.setRuntimeError("Failed to transform data", .{}),
         }
-    };
-
-    // Create a new Matrix object to return
-    const result: ?*matrix.MatrixObject = @ptrCast(c.PyType_GenericAlloc(&matrix.MatrixType, 0));
-    if (result == null) {
-        transformed.deinit();
-        return null;
-    }
-
-    // Allocate and store the matrix pointer
-    result.?.matrix_ptr = allocator.create(Matrix(f64)) catch {
-        transformed.deinit();
-        c.Py_DecRef(@ptrCast(result));
-        python.setMemoryError("Matrix");
         return null;
     };
-    result.?.matrix_ptr.?.* = transformed;
-    result.?.numpy_ref = null;
-    result.?.owns_memory = true;
 
-    return @ptrCast(result);
+    return matrix.matrixToObject(transformed);
 }
 
 const pca_reconstruct_doc =
@@ -373,63 +294,24 @@ const pca_reconstruct_doc =
 ;
 
 fn pca_reconstruct(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(PCAObject, self_obj);
+    const pca = unwrapPca(self_obj) orelse return null;
 
-    if (self.pca_ptr == null) {
-        python.setRuntimeError("PCA not initialized", .{});
-        return null;
-    }
-
-    // Parse single argument: list of floats
     const Params = struct {
         coefficients: ?*c.PyObject,
     };
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    const list_obj = params.coefficients;
-
-    // Check if it's a list
-    if (c.PyList_Check(list_obj) != 1) {
-        python.setTypeError("list of floats", list_obj);
-        return null;
-    }
-
-    const pca = self.pca_ptr.?;
-    const list_size = c.PyList_Size(list_obj);
-
-    // Allocate temporary buffer for coefficients
-    const coeffs = allocator.alloc(f64, @intCast(list_size)) catch {
-        python.setMemoryError("coefficients");
-        return null;
-    };
+    const coeffs = parseFloatList(params.coefficients, "coefficients") orelse return null;
     defer allocator.free(coeffs);
 
-    // Convert Python list to f64 array
-    for (0..@intCast(list_size)) |i| {
-        const item = c.PyList_GetItem(list_obj, @intCast(i));
-        const value = python.parse(f64, item) catch return null;
-        coeffs[i] = value;
-    }
-
-    // Reconstruct the vector
     const reconstructed = pca.reconstruct(coeffs) catch |err| {
         switch (err) {
-            error.NotFitted => {
-                python.setRuntimeError("PCA has not been fitted yet", .{});
-                return null;
-            },
-            error.InvalidCoefficients => {
-                var buf: [256]u8 = undefined;
-                const msg = std.mem.printSentinel(&buf, "Number of coefficients ({}) doesn't match number of components ({})", .{ list_size, pca.num_components }, 0) catch "Invalid coefficients";
-                python.setValueError("{s}", .{msg});
-                return null;
-            },
-            else => {
-                python.setRuntimeError("Failed to reconstruct vector", .{});
-                return null;
-            },
+            error.NotFitted => python.setRuntimeError("PCA has not been fitted yet", .{}),
+            error.InvalidCoefficients => python.setValueError("Number of coefficients ({}) doesn't match number of components ({})", .{ coeffs.len, pca.num_components }),
+            else => python.setRuntimeError("Failed to reconstruct vector", .{}),
         }
+        return null;
     };
     defer allocator.free(reconstructed);
 
@@ -440,18 +322,11 @@ fn pca_reconstruct(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObjec
 
 fn pca_get_mean(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
     _ = closure;
-    const self = python.safeCast(PCAObject, self_obj);
-
-    if (self.pca_ptr == null) {
-        python.setRuntimeError("PCA not initialized", .{});
-        return null;
-    }
-
-    const pca = self.pca_ptr.?;
+    const pca = unwrapPca(self_obj) orelse return null;
     const mean = pca.getMean();
 
     if (mean.len == 0) {
-        c.PyErr_SetString(c.PyExc_RuntimeError, "PCA has not been fitted yet");
+        python.setRuntimeError("PCA has not been fitted yet", .{});
         return null;
     }
 
@@ -460,65 +335,24 @@ fn pca_get_mean(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.P
 
 fn pca_get_components(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
     _ = closure;
-    const self = python.safeCast(PCAObject, self_obj);
-
-    if (self.pca_ptr == null) {
-        python.setRuntimeError("PCA not initialized", .{});
-        return null;
-    }
-
-    const pca = self.pca_ptr.?;
+    const pca = unwrapPca(self_obj) orelse return null;
     if (pca.num_components == 0) {
-        c.PyErr_SetString(c.PyExc_RuntimeError, "PCA has not been fitted yet");
+        python.setRuntimeError("PCA has not been fitted yet", .{});
         return null;
     }
 
-    // Create a copy of the components matrix
-    var components_copy = Matrix(f64).init(allocator, pca.components.rows, pca.components.cols) catch {
+    const components_copy = pca.components.dupe(allocator) catch {
         python.setMemoryError("components matrix");
         return null;
     };
-
-    // Copy data from components matrix
-    for (0..pca.components.rows) |i| {
-        for (0..pca.components.cols) |j| {
-            components_copy.at(i, j).* = pca.components.at(i, j).*;
-        }
-    }
-
-    // Create a new Matrix object to return
-    const result: ?*matrix.MatrixObject = @ptrCast(c.PyType_GenericAlloc(&matrix.MatrixType, 0));
-    if (result == null) {
-        components_copy.deinit();
-        return null;
-    }
-
-    // Allocate and store the matrix pointer
-    result.?.matrix_ptr = allocator.create(Matrix(f64)) catch {
-        components_copy.deinit();
-        c.Py_DecRef(@ptrCast(result));
-        python.setMemoryError("Matrix");
-        return null;
-    };
-    result.?.matrix_ptr.?.* = components_copy;
-    result.?.numpy_ref = null;
-    result.?.owns_memory = true;
-
-    return @ptrCast(result);
+    return matrix.matrixToObject(components_copy);
 }
 
 fn pca_get_eigenvalues(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
     _ = closure;
-    const self = python.safeCast(PCAObject, self_obj);
-
-    if (self.pca_ptr == null) {
-        python.setRuntimeError("PCA not initialized", .{});
-        return null;
-    }
-
-    const pca = self.pca_ptr.?;
+    const pca = unwrapPca(self_obj) orelse return null;
     if (pca.eigenvalues.len == 0) {
-        c.PyErr_SetString(c.PyExc_RuntimeError, "PCA has not been fitted yet");
+        python.setRuntimeError("PCA has not been fitted yet", .{});
         return null;
     }
 
@@ -527,29 +361,15 @@ fn pca_get_eigenvalues(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c
 
 fn pca_get_num_components(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
     _ = closure;
-    const self = python.safeCast(PCAObject, self_obj);
-
-    if (self.pca_ptr == null) {
-        python.setRuntimeError("PCA not initialized", .{});
-        return null;
-    }
-
-    const pca = self.pca_ptr.?;
+    const pca = unwrapPca(self_obj) orelse return null;
     return python.create(pca.num_components);
 }
 
 fn pca_get_dim(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
     _ = closure;
-    const self = python.safeCast(PCAObject, self_obj);
-
-    if (self.pca_ptr == null) {
-        python.setRuntimeError("PCA not initialized", .{});
-        return null;
-    }
-
-    const pca = self.pca_ptr.?;
+    const pca = unwrapPca(self_obj) orelse return null;
     if (pca.dim == 0) {
-        c.PyErr_SetString(c.PyExc_RuntimeError, "PCA has not been fitted yet");
+        python.setRuntimeError("PCA has not been fitted yet", .{});
         return null;
     }
 

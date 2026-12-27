@@ -48,18 +48,25 @@ pub const ImageObject = extern struct {
     parent_ref: ?*c.PyObject,
 };
 
-fn image_new(type_obj: ?*c.PyTypeObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    _ = kwds;
+const image_new = python.genericNew(ImageObject);
 
-    const self: ?*ImageObject = @ptrCast(c.PyType_GenericAlloc(type_obj, 0));
-    if (self) |obj| {
-        // Initialize to none
-        obj.py_image = null;
-        obj.numpy_ref = null;
-        obj.parent_ref = null;
+/// Parses `zignal.Gray`, `zignal.Rgb`, or `zignal.Rgba` (either the class or an instance).
+pub fn parseDType(obj: *c.PyObject) ?PyImage.DType {
+    const is_type_obj = c.PyObject_TypeCheck(obj, &c.PyType_Type) != 0;
+    inline for (.{
+        .{ zignal.Gray(u8), PyImage.DType.gray },
+        .{ Rgb, PyImage.DType.rgb },
+        .{ Rgba, PyImage.DType.rgba },
+    }) |entry| {
+        const ty = color_bindings.typeObject(entry[0]);
+        if (is_type_obj) {
+            if (obj == @as(*c.PyObject, @ptrCast(ty))) return entry[1];
+        } else {
+            if (c.PyObject_IsInstance(obj, @ptrCast(ty)) == 1) return entry[1];
+        }
     }
-    return @ptrCast(self);
+    python.setTypeError("zignal.Gray, zignal.Rgb, or zignal.Rgba", obj);
+    return null;
 }
 
 const image_init_doc =
@@ -110,23 +117,12 @@ fn image_init(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) ca
         return 0;
     }
 
-    // Define color input types for cleaner logic
-    const ColorInputType = enum {
-        none,
-        grayscale, // Integer value
-        rgb_tuple, // 3-component tuple
-        rgba_tuple, // 4-component tuple
-        rgb_object, // Rgb instance
-        rgba_object, // Rgba instance
-        other, // Other color object
-    };
-
     // Parse arguments: rows, cols, optional color, optional dtype
     const Params = struct {
         rows: c_int,
         cols: c_int,
-        color: ?*c.PyObject = null, // Optional with default
-        dtype: ?*c.PyObject = null, // Optional with default (was keyword-only, now regular optional)
+        color: ?*c.PyObject = null,
+        dtype: ?*c.PyObject = null,
     };
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch {
@@ -134,156 +130,43 @@ fn image_init(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) ca
         return -1;
     };
 
-    // Validate dimensions; validateRange rejects negative values before converting to usize.
     const validated_rows = python.validateRange(u32, params.rows, 1, std.math.maxInt(u32), "Rows") catch return -1;
     const validated_cols = python.validateRange(u32, params.cols, 1, std.math.maxInt(u32), "Cols") catch return -1;
 
-    // Detect color input type
-    var color_type = ColorInputType.none;
-    if (params.color != null and params.color != c.Py_None()) {
-        if (c.PyLong_Check(params.color) != 0) {
-            color_type = .grayscale;
-        } else if (c.PyTuple_Check(params.color) != 0) {
-            const tuple_size = c.PyTuple_Size(params.color);
-            if (tuple_size == 3) {
-                color_type = .rgb_tuple;
-            } else if (tuple_size == 4) {
-                color_type = .rgba_tuple;
-            } else {
-                python.setValueError("Color tuple must have 3 or 4 elements", .{});
-                return -1;
-            }
-        } else if (c.PyObject_IsInstance(params.color, @ptrCast(color_bindings.typeObject(Rgba))) == 1) {
-            color_type = .rgba_object;
-        } else if (c.PyObject_IsInstance(params.color, @ptrCast(color_bindings.typeObject(Rgb))) == 1) {
-            color_type = .rgb_object;
-        } else {
-            color_type = .other;
+    const has_color = params.color != null and params.color != c.Py_None();
+    const target_format: PyImage.DType = if (params.dtype) |fmt_obj|
+        parseDType(fmt_obj) orelse return -1
+    else if (has_color) blk: {
+        const color_obj = params.color.?;
+        if (c.PyLong_Check(color_obj) != 0) break :blk .gray;
+        if (c.PyTuple_Check(color_obj) != 0) {
+            const tuple_size = c.PyTuple_Size(color_obj);
+            if (tuple_size == 3) break :blk .rgb;
+            if (tuple_size == 4) break :blk .rgba;
+            python.setValueError("Color tuple must have 3 or 4 elements", .{});
+            return -1;
         }
-    }
+        if (c.PyObject_IsInstance(color_obj, @ptrCast(color_bindings.typeObject(Rgba))) == 1) break :blk .rgba;
+        break :blk .rgb;
+    } else .rgb;
 
-    // Determine target dtype based on color type and explicit dtype parameter
-    const ImageFormat = enum { gray, rgb, rgba };
-    var target_format: ImageFormat = undefined;
-
-    if (params.dtype) |fmt_obj| {
-        // Explicit dtype specified
-        const is_type_obj = c.PyObject_TypeCheck(fmt_obj, &c.PyType_Type) != 0;
-        if (is_type_obj) {
-            if (fmt_obj == @as(*c.PyObject, @ptrCast(color_bindings.typeObject(zignal.Gray(u8))))) {
-                target_format = .gray;
-            } else if (fmt_obj == @as(*c.PyObject, @ptrCast(color_bindings.typeObject(Rgb)))) {
-                target_format = .rgb;
-            } else if (fmt_obj == @as(*c.PyObject, @ptrCast(color_bindings.typeObject(Rgba)))) {
-                target_format = .rgba;
-            } else {
-                python.setTypeError("zignal.Gray, zignal.Rgb, or zignal.Rgba", fmt_obj);
-                return -1;
-            }
-        } else {
-            // Instances: allow Rgb/Rgba instances for convenience
-            if (c.PyObject_IsInstance(fmt_obj, @ptrCast(color_bindings.typeObject(zignal.Gray(u8)))) == 1) {
-                target_format = .gray;
-            } else if (c.PyObject_IsInstance(fmt_obj, @ptrCast(color_bindings.typeObject(Rgb))) == 1) {
-                target_format = .rgb;
-            } else if (c.PyObject_IsInstance(fmt_obj, @ptrCast(color_bindings.typeObject(Rgba))) == 1) {
-                target_format = .rgba;
-            } else {
-                python.setTypeError("zignal.Gray, zignal.Rgb, or zignal.Rgba", fmt_obj);
-                return -1;
-            }
-        }
-    } else {
-        // Auto-detect dtype based on color type
-        target_format = switch (color_type) {
-            .none => .rgb, // Default to RGB for no color
-            .grayscale => .gray,
-            .rgb_tuple => .rgb,
-            .rgba_tuple => .rgba,
-            .rgb_object => .rgb,
-            .rgba_object => .rgba,
-            .other => .rgb, // Default to RGB for other color objects
-        };
-    }
-
-    // Create image with appropriate dtype and fill with color
+    // Parse color before allocating the pixel buffer, then allocate and fill.
     switch (target_format) {
-        .gray => {
-            var gimg = Image(u8).init(allocator, validated_rows, validated_cols) catch {
+        inline else => |dt| {
+            const Pixel = PyImage.PixelType(dt);
+            const fill_color: Pixel = if (has_color)
+                color_utils.parseColor(Pixel, params.color) catch return -1
+            else
+                std.mem.zeroes(Pixel);
+
+            var img = Image(Pixel).init(allocator, validated_rows, validated_cols) catch {
                 python.setMemoryError("image data");
                 return -1;
             };
+            @memset(img.data, fill_color);
 
-            // Parse color to grayscale if provided
-            if (params.color != null and params.color != c.Py_None()) {
-                const gray = color_utils.parseColor(u8, params.color) catch {
-                    gimg.deinit(allocator);
-                    // Error already set by parseColor.
-                    return -1;
-                };
-                @memset(gimg.data, gray);
-            } else {
-                @memset(gimg.data, 0); // Default to black
-            }
-
-            const pimg = PyImage.createFrom(allocator, gimg, .owned) orelse {
-                gimg.deinit(allocator);
-                python.setMemoryError("image");
-                return -1;
-            };
-            self.py_image = pimg;
-            self.numpy_ref = null;
-            self.parent_ref = null;
-            return 0;
-        },
-        .rgb => {
-            var rimg = Image(Rgb).init(allocator, validated_rows, validated_cols) catch {
-                python.setMemoryError("image data");
-                return -1;
-            };
-
-            // Parse color to RGB if provided
-            if (params.color != null and params.color != c.Py_None()) {
-                const rgb_color = color_utils.parseColor(Rgb, params.color) catch {
-                    rimg.deinit(allocator);
-                    // Error already set by parseColor.
-                    return -1;
-                };
-                @memset(rimg.data, rgb_color);
-            } else {
-                @memset(rimg.data, Rgb{ .r = 0, .g = 0, .b = 0 }); // Default to black
-            }
-
-            const pimg = PyImage.createFrom(allocator, rimg, .owned) orelse {
-                rimg.deinit(allocator);
-                python.setMemoryError("image");
-                return -1;
-            };
-            self.py_image = pimg;
-            self.numpy_ref = null;
-            self.parent_ref = null;
-            return 0;
-        },
-        .rgba => {
-            var image = Image(Rgba).init(allocator, validated_rows, validated_cols) catch {
-                python.setMemoryError("image data");
-                return -1;
-            };
-
-            // Parse color to RGBA if provided
-            if (params.color != null and params.color != c.Py_None()) {
-                const rgba_color = color_utils.parseColor(Rgba, params.color) catch {
-                    image.deinit(allocator);
-                    // Error already set by parseColor.
-                    return -1;
-                };
-                @memset(image.data, rgba_color);
-            } else {
-                @memset(image.data, Rgba{ .r = 0, .g = 0, .b = 0, .a = 0 }); // Default to transparent
-            }
-
-            const pimg = PyImage.createFrom(allocator, image, .owned) orelse {
-                image.deinit(allocator);
+            const pimg = PyImage.createFrom(allocator, img, .owned) orelse {
+                img.deinit(allocator);
                 python.setMemoryError("image");
                 return -1;
             };
@@ -295,29 +178,24 @@ fn image_init(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) ca
     }
 }
 
-fn image_dealloc(self_obj: ?*c.PyObject) callconv(.c) void {
-    const self = python.safeCast(ImageObject, self_obj);
-
-    // Free PyImage if present
+fn imageDeinit(self: *ImageObject) void {
     if (self.py_image) |pimg| {
         var tmp = pimg.*;
         tmp.deinit(python.allocator);
         python.allocator.destroy(pimg);
         self.py_image = null;
     }
-
-    // Release reference to NumPy array if we have one
     if (self.numpy_ref) |ref| {
         c.Py_DecRef(ref);
+        self.numpy_ref = null;
     }
-
-    // Release reference to parent Image if this is a view
     if (self.parent_ref) |ref| {
         c.Py_DecRef(ref);
+        self.parent_ref = null;
     }
-
-    python.typeOf(self_obj).*.tp_free.?(self_obj);
 }
+
+const image_dealloc = python.genericDealloc(ImageObject, imageDeinit);
 
 fn image_repr(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
     const self = python.safeCast(ImageObject, self_obj);
@@ -347,97 +225,51 @@ fn image_len(self_obj: ?*c.PyObject) callconv(.c) c.Py_ssize_t {
     return -1;
 }
 
-fn image_getitem(self_obj: ?*c.PyObject, key: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(ImageObject, self_obj);
-    const pimg_opt = self.py_image;
-
+fn parsePixelCoords(pimg: *const PyImage, key: ?*c.PyObject) ?struct { usize, usize } {
     const coords = python.expectTupleLen(2, key, "tuple of (row, col)") catch return null;
-
-    const row_obj = coords[0];
-    const col_obj = coords[1];
-
-    const row = python.parse(c_long, row_obj) catch return null;
-    const col = python.parse(c_long, col_obj) catch return null;
-
-    // Bounds checking
-    if (pimg_opt) |pimg| {
-        if (row < 0 or row >= pimg.rows()) {
-            python.setIndexError("Row index out of bounds", .{});
-            return null;
-        }
-        if (col < 0 or col >= pimg.cols()) {
-            python.setIndexError("Column index out of bounds", .{});
-            return null;
-        }
-    } else {
-        python.setValueError("Image not initialized", .{});
+    const row = python.parse(c_long, coords[0]) catch return null;
+    const col = python.parse(c_long, coords[1]) catch return null;
+    if (row < 0 or row >= pimg.rows()) {
+        python.setIndexError("Row index out of bounds", .{});
         return null;
     }
-
-    // Variant-specific pixel return
-    if (pimg_opt) |pimg| {
-        return switch (pimg.data) {
-            .gray => |img| return python.create(img.at(@intCast(row), @intCast(col)).*),
-            .rgb => return makeRgbProxy(@ptrCast(self_obj), @intCast(row), @intCast(col)),
-            .rgba => return makeRgbaProxy(@ptrCast(self_obj), @intCast(row), @intCast(col)),
-        };
+    if (col < 0 or col >= pimg.cols()) {
+        python.setIndexError("Column index out of bounds", .{});
+        return null;
     }
+    return .{ @intCast(row), @intCast(col) };
+}
 
-    // Unreachable; bounds check above should have returned
-    return null;
+fn image_getitem(self_obj: ?*c.PyObject, key: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    const pimg = python.unwrap(ImageObject, "py_image", self_obj, "Image") orelse return null;
+    const row, const col = parsePixelCoords(pimg, key) orelse return null;
+
+    return switch (pimg.data) {
+        .gray => |img| python.create(img.at(row, col).*),
+        .rgb => makeRgbProxy(@ptrCast(self_obj), @intCast(row), @intCast(col)),
+        .rgba => makeRgbaProxy(@ptrCast(self_obj), @intCast(row), @intCast(col)),
+    };
 }
 
 fn image_setitem(self_obj: ?*c.PyObject, key: ?*c.PyObject, value: ?*c.PyObject) callconv(.c) c_int {
-    const self = python.safeCast(ImageObject, self_obj);
+    const dst_pimg = python.unwrap(ImageObject, "py_image", self_obj, "Image") orelse return -1;
 
-    // If PyImage present, use it; else use RGBA pointer
-    const pimg_opt = self.py_image;
-
-    // Check if key is a slice object (for view[:] = image syntax)
+    // Slice assignment: img[:] = other
     if (c.PySlice_Check(key) != 0) {
-        // Handle slice assignment
         var start: c.Py_ssize_t = undefined;
         var stop: c.Py_ssize_t = undefined;
         var step: c.Py_ssize_t = undefined;
+        if (c.PySlice_Unpack(key, &start, &stop, &step) < 0) return -1;
 
-        // For full slice [:], start=0, stop=PY_SSIZE_T_MAX, step=1
-        if (c.PySlice_Unpack(key, &start, &stop, &step) < 0) {
-            return -1; // Error already set
-        }
-
-        // Check if this is a full slice [:] (start=0, stop=MAX, step=1)
         const is_full_slice = (start == 0 or start == c.PY_SSIZE_T_MIN) and
             (stop == c.PY_SSIZE_T_MAX) and
             (step == 1);
-
         if (!is_full_slice) {
             c.PyErr_SetString(c.PyExc_NotImplementedError, "Only full slice [:] assignment is currently supported");
             return -1;
         }
 
-        // Check if value is an Image object
-        if (c.PyObject_IsInstance(value, @ptrCast(&ImageType)) != 1) {
-            python.setTypeError("Image object", value);
-            return -1;
-        }
-
-        const src_image = python.safeCast(ImageObject, value);
-
-        // Ensure both images are initialized
-        if (pimg_opt == null) {
-            python.setValueError("Destination image not initialized", .{});
-            return -1;
-        }
-
-        if (src_image.py_image == null) {
-            python.setValueError("Source image not initialized", .{});
-            return -1;
-        }
-
-        const dst_pimg = pimg_opt.?;
-        const src_pimg = src_image.py_image.?;
-
-        // Check dimensions match
+        const src_pimg = python.unwrapInstance(ImageObject, &ImageType, "py_image", value, "Image object") orelse return -1;
         if (dst_pimg.rows() != src_pimg.rows() or dst_pimg.cols() != src_pimg.cols()) {
             python.setValueError(
                 "Image dimensions must match for slice assignment. Got ({d}, {d}) vs ({d}, {d})",
@@ -446,109 +278,75 @@ fn image_setitem(self_obj: ?*c.PyObject, key: ?*c.PyObject, value: ?*c.PyObject)
             return -1;
         }
 
-        // Copy pixels from source to destination
         dst_pimg.copyFrom(src_pimg.*);
-
         return 0;
     }
 
-    const coords = python.expectTupleLen(2, key, "tuple of (row, col)") catch return -1;
-
-    const row_obj = coords[0];
-    const col_obj = coords[1];
-
-    const row = python.parse(c_long, row_obj) catch return -1;
-    const col = python.parse(c_long, col_obj) catch return -1;
-
-    // Bounds checking
-    if (pimg_opt) |pimg| {
-        if (row < 0 or row >= pimg.rows()) {
-            python.setIndexError("Row index out of bounds", .{});
-            return -1;
-        }
-        if (col < 0 or col >= pimg.cols()) {
-            python.setIndexError("Column index out of bounds", .{});
-            return -1;
-        }
-    } else {
-        python.setValueError("Image not initialized", .{});
-        return -1;
-    }
-
-    // Parse the color value using parseColor.
+    const row, const col = parsePixelCoords(dst_pimg, key) orelse return -1;
     const color = color_utils.parseColor(Rgba, value) catch return -1;
-
-    // Set the pixel value
-    if (pimg_opt) |pimg| {
-        pimg.setPixelRgba(@intCast(row), @intCast(col), color);
-    } else {
-        return -1;
-    }
-
+    dst_pimg.setPixelRgba(row, col, color);
     return 0;
 }
 
 fn image_iter(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(ImageObject, self_obj);
-    // Require PyImage variant for iteration
-    if (self.py_image == null) {
-        python.setValueError("Image not initialized", .{});
-        return null;
-    }
+    _ = python.unwrap(ImageObject, "py_image", self_obj, "Image") orelse return null;
     return pixel_iterator.new(self_obj);
 }
 
+fn imagesEqual(a_pimg: *const PyImage, b_pimg: *const PyImage) bool {
+    const rows = a_pimg.rows();
+    const cols = a_pimg.cols();
+    if (rows != b_pimg.rows() or cols != b_pimg.cols()) return false;
+
+    if (std.meta.activeTag(a_pimg.data) == std.meta.activeTag(b_pimg.data)) {
+        switch (a_pimg.data) {
+            inline else => |a, tag| {
+                const b = @field(b_pimg.data, @tagName(tag));
+                if (a.isContiguous() and b.isContiguous()) {
+                    return std.mem.eql(u8, std.mem.sliceAsBytes(a.data), std.mem.sliceAsBytes(b.data));
+                }
+                for (0..rows) |r| {
+                    const row_a = a.data[r * a.stride ..][0..cols];
+                    const row_b = b.data[r * b.stride ..][0..cols];
+                    if (!std.mem.eql(u8, std.mem.sliceAsBytes(row_a), std.mem.sliceAsBytes(row_b))) return false;
+                }
+                return true;
+            },
+        }
+    }
+
+    switch (a_pimg.data) {
+        inline else => |a| switch (b_pimg.data) {
+            inline else => |b| {
+                for (0..rows) |r| {
+                    for (0..cols) |col_idx| {
+                        const pa = zignal.convertColor(Rgba, a.at(r, col_idx).*);
+                        const pb = zignal.convertColor(Rgba, b.at(r, col_idx).*);
+                        if (pa != pb) return false;
+                    }
+                }
+                return true;
+            },
+        },
+    }
+}
+
 fn image_richcompare(self_obj: [*c]c.PyObject, other_obj: [*c]c.PyObject, op: c_int) callconv(.c) [*c]c.PyObject {
-    // Only handle == (Py_EQ=2) and != (Py_NE=3); defer other comparisons
     if (op != c.Py_EQ and op != c.Py_NE) {
         return python.notImplemented();
     }
-
-    // Check if other is an Image object; if not, defer using NotImplemented
-    const image_type: [*c]c.PyTypeObject = @ptrCast(&ImageType);
-    if (c.PyObject_TypeCheck(other_obj, image_type) == 0) {
+    if (c.PyObject_TypeCheck(other_obj, @ptrCast(&ImageType)) == 0) {
         return python.notImplemented();
     }
 
-    // Cast to ImageObject
     const self: *ImageObject = @ptrCast(self_obj);
     const other: *ImageObject = @ptrCast(other_obj);
-
-    // Variant-aware equality: compare size and per-pixel RGBA values
     if (self.py_image == null or other.py_image == null) {
-        // If either is uninitialized, they are equal only for != case
-        return python.create(op != c.Py_EQ);
-    }
-    // Store in local variables after null check to avoid repeated unwrapping
-    const self_img = self.py_image.?;
-    const other_img = other.py_image.?;
-    const dims_self = .{ self_img.rows(), self_img.cols() };
-    const dims_other = .{ other_img.rows(), other_img.cols() };
-
-    if (dims_self[0] != dims_other[0] or dims_self[1] != dims_other[1]) {
         return python.create(op != c.Py_EQ);
     }
 
-    const rows = dims_self[0];
-    const cols = dims_self[1];
-    var equal = true;
-    for (0..rows) |r| {
-        for (0..cols) |cidx| {
-            const a = self_img.getPixelRgba(r, cidx);
-            const b = other_img.getPixelRgba(r, cidx);
-            if (a != b) {
-                equal = false;
-                break;
-            }
-        }
-        if (!equal) break;
-    }
-
-    if (op == c.Py_EQ) {
-        return python.create(equal);
-    } else {
-        return python.create(!equal);
-    }
+    const equal = python.withoutGil(imagesEqual, .{ self.py_image.?, other.py_image.? });
+    return python.create(if (op == c.Py_EQ) equal else !equal);
 }
 
 /// Parses a dimension string like "800x600", "800x", or "x600" into optional width and height.
@@ -625,239 +423,50 @@ const image_format_doc =
 ;
 
 fn image_format(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self = python.safeCast(ImageObject, self_obj);
+    const pimg = python.unwrap(ImageObject, "py_image", self_obj, "Image") orelse return null;
 
-    // Parse format_spec argument
-    const Params = struct {
-        format_spec: [*c]const u8,
-    };
+    const Params = struct { format_spec: [*c]const u8 };
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    // Convert C string to Zig slice
     const spec_slice = std.mem.span(params.format_spec);
+    if (spec_slice.len == 0) return image_repr(self_obj);
 
-    // If empty format spec, return default repr
-    if (spec_slice.len == 0) {
-        return image_repr(self_obj);
-    }
-
-    // Determine display format based on spec
-    const display_format: DisplayFormat = if (std.mem.eql(u8, spec_slice, "sgr"))
-        .{ .sgr = .default }
-    else if (std.mem.startsWith(u8, spec_slice, "sgr:")) blk: {
-        // Parse sgr with dimensions: "sgr:WIDTHxHEIGHT"
-        const dims_str = spec_slice[4..]; // Skip "sgr:"
-
-        const dims = parseDimensions(dims_str) catch |err| {
-            const msg = switch (err) {
-                error.InvalidFormat => "Invalid sgr format. Use 'sgr:WIDTHxHEIGHT', 'sgr:WIDTHx', or 'sgr:xHEIGHT'",
-                error.InvalidWidth => "Invalid width value in sgr format",
-                error.InvalidHeight => "Invalid height value in sgr format",
-            };
-            c.PyErr_SetString(c.PyExc_ValueError, msg);
-            return null;
-        };
-
-        // Create sgr options with custom dimensions
-        break :blk .{ .sgr = .{
-            .width = dims.width,
-            .height = dims.height,
-        } };
-    } else if (std.mem.eql(u8, spec_slice, "braille"))
-        .{ .braille = .default }
-    else if (std.mem.startsWith(u8, spec_slice, "braille:")) blk: {
-        // Parse braille with dimensions: "braille:WIDTHxHEIGHT"
-        const dims_str = spec_slice[8..]; // Skip "braille:"
-
-        const dims = parseDimensions(dims_str) catch |err| {
-            const msg = switch (err) {
-                error.InvalidFormat => "Invalid braille format. Use 'braille:WIDTHxHEIGHT', 'braille:WIDTHx', or 'braille:xHEIGHT'",
-                error.InvalidWidth => "Invalid width value in braille format",
-                error.InvalidHeight => "Invalid height value in braille format",
-            };
-            c.PyErr_SetString(c.PyExc_ValueError, msg);
-            return null;
-        };
-
-        // Create braille options with custom dimensions
-        break :blk .{ .braille = .{
-            .threshold = 0.5,
-            .width = dims.width,
-            .height = dims.height,
-        } };
-    } else if (std.mem.eql(u8, spec_slice, "sixel"))
-        .{ .sixel = .default }
-    else if (std.mem.startsWith(u8, spec_slice, "sixel:")) blk: {
-        // Parse sixel with dimensions: "sixel:WIDTHxHEIGHT"
-        const dims_str = spec_slice[6..]; // Skip "sixel:"
-
-        const dims = parseDimensions(dims_str) catch |err| {
-            const msg = switch (err) {
-                error.InvalidFormat => "Invalid sixel format. Use 'sixel:WIDTHxHEIGHT', 'sixel:WIDTHx', or 'sixel:xHEIGHT'",
-                error.InvalidWidth => "Invalid width value in sixel format",
-                error.InvalidHeight => "Invalid height value in sixel format",
-            };
-            c.PyErr_SetString(c.PyExc_ValueError, msg);
-            return null;
-        };
-
-        // Create sixel options with custom dimensions
-        break :blk .{ .sixel = .{
-            .palette = .{ .adaptive = .{ .max_colors = 256 } },
-            .dither = .auto,
-            .width = dims.width,
-            .height = dims.height,
-            .interpolation = .nearest,
-        } };
-    } else if (std.mem.eql(u8, spec_slice, "kitty"))
-        .{ .kitty = .default }
-    else if (std.mem.startsWith(u8, spec_slice, "kitty:")) blk: {
-        // Parse kitty with dimensions: "kitty:WIDTHxHEIGHT"
-        const dims_str = spec_slice[6..]; // Skip "kitty:"
-
-        const dims = parseDimensions(dims_str) catch |err| {
-            const msg = switch (err) {
-                error.InvalidFormat => "Invalid kitty format. Use 'kitty:WIDTHxHEIGHT', 'kitty:WIDTHx', or 'kitty:xHEIGHT'",
-                error.InvalidWidth => "Invalid width value in kitty format",
-                error.InvalidHeight => "Invalid height value in kitty format",
-            };
-            c.PyErr_SetString(c.PyExc_ValueError, msg);
-            return null;
-        };
-
-        // Create kitty options with custom dimensions (in pixels)
-        break :blk .{
-            .kitty = .{
-                .quiet = 1,
-                .image_id = null,
-                .placement_id = null,
-                .delete_after = false,
-                .enable_chunking = false,
-                .width = dims.width,
-                .height = dims.height,
-                .interpolation = .bilinear,
-            },
-        };
-    } else if (std.mem.eql(u8, spec_slice, "iterm2"))
-        .{ .iterm2 = .default }
-    else if (std.mem.startsWith(u8, spec_slice, "iterm2:")) blk: {
-        // Parse iterm2 with dimensions: "iterm2:WIDTHxHEIGHT"
-        const dims_str = spec_slice[7..]; // Skip "iterm2:"
-
-        const dims = parseDimensions(dims_str) catch |err| {
-            const msg = switch (err) {
-                error.InvalidFormat => "Invalid iterm2 format. Use 'iterm2:WIDTHxHEIGHT', 'iterm2:WIDTHx', or 'iterm2:xHEIGHT'",
-                error.InvalidWidth => "Invalid width value in iterm2 format",
-                error.InvalidHeight => "Invalid height value in iterm2 format",
-            };
-            c.PyErr_SetString(c.PyExc_ValueError, msg);
-            return null;
-        };
-
-        // Create iterm2 options with custom dimensions (in pixels)
-        break :blk .{ .iterm2 = .{
-            .width = dims.width,
-            .height = dims.height,
-        } };
-    } else if (std.mem.eql(u8, spec_slice, "auto"))
-        .{ .auto = .default }
-    else if (std.mem.startsWith(u8, spec_slice, "auto:")) blk: {
-        // Parse auto with dimensions: "auto:WIDTHxHEIGHT"
-        const dims_str = spec_slice[5..]; // Skip "auto:"
-
-        const dims = parseDimensions(dims_str) catch |err| {
-            const msg = switch (err) {
-                error.InvalidFormat => "Invalid auto format. Use 'auto:WIDTHxHEIGHT', 'auto:WIDTHx', or 'auto:xHEIGHT'",
-                error.InvalidWidth => "Invalid width value in auto format",
-                error.InvalidHeight => "Invalid height value in auto format",
-            };
-            c.PyErr_SetString(c.PyExc_ValueError, msg);
-            return null;
-        };
-
-        // Create auto options with custom dimensions
-        break :blk .{ .auto = .{
-            .width = dims.width,
-            .height = dims.height,
-        } };
-    } else if (std.mem.startsWith(u8, spec_slice, "sgr")) {
-        // Invalid sgr format that doesn't match "sgr" or "sgr:..."
-        c.PyErr_SetString(c.PyExc_ValueError, "Invalid sgr format. Use 'sgr' or 'sgr:WIDTHxHEIGHT' (e.g., 'sgr:800x600', 'sgr:800x', 'sgr:x600')");
-        return null;
-    } else if (std.mem.startsWith(u8, spec_slice, "braille")) {
-        // Invalid braille format that doesn't match "braille" or "braille:..."
-        c.PyErr_SetString(c.PyExc_ValueError, "Invalid braille format. Use 'braille' or 'braille:WIDTHxHEIGHT' (e.g., 'braille:800x600', 'braille:800x', 'braille:x600')");
-        return null;
-    } else if (std.mem.startsWith(u8, spec_slice, "sixel")) {
-        // Invalid sixel format that doesn't match "sixel" or "sixel:..."
-        c.PyErr_SetString(c.PyExc_ValueError, "Invalid sixel format. Use 'sixel' or 'sixel:WIDTHxHEIGHT' (e.g., 'sixel:800x600', 'sixel:800x', 'sixel:x600')");
-        return null;
-    } else if (std.mem.startsWith(u8, spec_slice, "kitty")) {
-        // Invalid kitty format that doesn't match "kitty" or "kitty:..."
-        c.PyErr_SetString(c.PyExc_ValueError, "Invalid kitty format. Use 'kitty' or 'kitty:WIDTHxHEIGHT' (e.g., 'kitty:800x600', 'kitty:800x', 'kitty:x600')");
-        return null;
-    } else if (std.mem.startsWith(u8, spec_slice, "iterm2")) {
-        // Invalid iterm2 format that doesn't match "iterm2" or "iterm2:..."
-        c.PyErr_SetString(c.PyExc_ValueError, "Invalid iterm2 format. Use 'iterm2' or 'iterm2:WIDTHxHEIGHT' (e.g., 'iterm2:800x600', 'iterm2:800x', 'iterm2:x600')");
-        return null;
-    } else if (std.mem.startsWith(u8, spec_slice, "auto")) {
-        // Invalid auto format that doesn't match "auto" or "auto:..."
-        c.PyErr_SetString(c.PyExc_ValueError, "Invalid auto format. Use 'auto' or 'auto:WIDTHxHEIGHT' (e.g., 'auto:800x600', 'auto:800x', 'auto:x600')");
-        return null;
-    } else {
-        c.PyErr_SetString(c.PyExc_ValueError, "Invalid format spec. Use '', 'sgr', 'sgr:WIDTHxHEIGHT', 'braille', 'braille:WIDTHxHEIGHT', 'sixel', 'sixel:WIDTHxHEIGHT', 'kitty', 'kitty:WIDTHxHEIGHT', 'iterm2', 'iterm2:WIDTHxHEIGHT', 'auto', or 'auto:WIDTHxHEIGHT'");
+    const colon = std.mem.findScalar(u8, spec_slice, ':');
+    const proto = if (colon) |i| spec_slice[0..i] else spec_slice;
+    const tag = std.meta.stringToEnum(std.meta.Tag(DisplayFormat), proto) orelse {
+        python.setValueError(
+            "Invalid format spec. Use '', 'sgr', 'braille', 'sixel', 'kitty', 'iterm2', or 'auto' (optionally ':WIDTHxHEIGHT')",
+            .{},
+        );
         return null;
     };
 
-    // Format image according to display_format and return a string
-    if (self.py_image) |pimg| {
-        var buffer = std.ArrayList(u8).initCapacity(allocator, 4096) catch {
-            c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory");
+    var display_format: DisplayFormat = switch (tag) {
+        inline else => |t| @unionInit(DisplayFormat, @tagName(t), .default),
+    };
+    if (colon) |i| {
+        const dims = parseDimensions(spec_slice[i + 1 ..]) catch |err| {
+            switch (err) {
+                error.InvalidFormat => python.setValueError("Invalid {s} format. Use '{s}:WIDTHxHEIGHT', '{s}:WIDTHx', or '{s}:xHEIGHT'", .{ proto, proto, proto, proto }),
+                error.InvalidWidth => python.setValueError("Invalid width value in {s} format", .{proto}),
+                error.InvalidHeight => python.setValueError("Invalid height value in {s} format", .{proto}),
+            }
             return null;
         };
-        defer buffer.deinit(allocator);
-
-        switch (pimg.data) {
-            .gray => |*img| {
-                const formatted = allocator.print("{f}", .{img.display(python.io, display_format)}) catch |err| {
-                    if (err == error.OutOfMemory) c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory");
-                    return null;
-                };
-                defer allocator.free(formatted);
-                buffer.appendSlice(allocator, formatted) catch |err| {
-                    if (err == error.OutOfMemory) c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory");
-                    return null;
-                };
-            },
-            .rgb => |*img| {
-                const formatted = allocator.print("{f}", .{img.display(python.io, display_format)}) catch |err| {
-                    if (err == error.OutOfMemory) c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory");
-                    return null;
-                };
-                defer allocator.free(formatted);
-                buffer.appendSlice(allocator, formatted) catch |err| {
-                    if (err == error.OutOfMemory) c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory");
-                    return null;
-                };
-            },
-            .rgba => |*img| {
-                const formatted = allocator.print("{f}", .{img.display(python.io, display_format)}) catch |err| {
-                    if (err == error.OutOfMemory) c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory");
-                    return null;
-                };
-                defer allocator.free(formatted);
-                buffer.appendSlice(allocator, formatted) catch |err| {
-                    if (err == error.OutOfMemory) c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory");
-                    return null;
-                };
-            },
-        }
-        return python.create(buffer.items);
-    } else {
-        python.setValueError("Image not initialized", .{});
-        return null;
+        display_format.setSize(dims.width, dims.height);
     }
+
+    return switch (pimg.data) {
+        inline else => |*img| {
+            const formatted = allocator.print("{f}", .{img.display(python.io, display_format)}) catch |err| {
+                if (err == error.OutOfMemory) c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory");
+                return null;
+            };
+            defer allocator.free(formatted);
+            return python.create(formatted);
+        },
+    };
 }
 
 pub const threshold_mode_doc =

@@ -205,12 +205,12 @@ fn solve_assignment_problem(self: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.Py
     }
 
     // Solve the assignment problem
-    const result = optimization.solveAssignmentProblem(
+    const result = python.withoutGil(optimization.solveAssignmentProblem, .{
         f64,
         allocator,
         matrix.matrix_ptr.?.*,
         policy,
-    ) catch |err| {
+    }) catch |err| {
         python.setZigError(err);
         return null;
     };
