@@ -50,7 +50,7 @@ pub fn register(module: [*c]c.PyObject, comptime name: []const u8, type_obj: *c.
     if (c.PyType_Ready(type_obj) < 0) return error.TypeInitFailed;
 
     c.Py_IncRef(@ptrCast(type_obj));
-    if (c.PyModule_AddObject(module, name.ptr, @ptrCast(type_obj)) < 0) {
+    if (c.PyModule_AddObject(module, (name ++ "\x00").ptr, @ptrCast(type_obj)) < 0) {
         c.Py_DecRef(@ptrCast(type_obj));
         return error.TypeAddFailed;
     }
@@ -71,9 +71,13 @@ pub fn none() ?*c.PyObject {
 /// Creates a Python Rectangle object from a Zig Rectangle.
 fn createRectangle(rect: zignal.Rectangle(f64)) ?*c.PyObject {
     const rectangle = @import("rectangle.zig");
-    const new_args = c.Py_BuildValue("(dddd)", rect.l, rect.t, rect.r, rect.b) orelse return null;
-    defer c.Py_DecRef(new_args);
-    return c.PyObject_CallObject(@ptrCast(&rectangle.RectangleType), new_args);
+    const py_obj = c.PyType_GenericAlloc(@ptrCast(&rectangle.RectangleType), 0) orelse return null;
+    const obj = safeCast(rectangle.RectangleObject, py_obj);
+    obj.left = rect.l;
+    obj.top = rect.t;
+    obj.right = rect.r;
+    obj.bottom = rect.b;
+    return py_obj;
 }
 
 /// Creates a Python `(x, y)` tuple from a Zig Point.
@@ -419,8 +423,8 @@ pub const ConversionError = error{
 pub fn convertWithValidation(
     comptime T: type,
     py_obj: ?*c.PyObject,
-    field_name: []const u8,
-    comptime validator: ?*const fn (field_name: []const u8, value: anytype) bool,
+    comptime field_name: []const u8,
+    comptime validator: ?*const fn (comptime field_name: []const u8, value: anytype) bool,
     error_message: ?[]const u8,
 ) !T {
     // First do the basic type conversion

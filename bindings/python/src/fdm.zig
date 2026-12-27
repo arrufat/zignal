@@ -72,6 +72,17 @@ const set_target_doc =
     \\```
 ;
 
+fn extractRgbImage(obj: ?*c.PyObject) ?zignal.Image(Rgb) {
+    const pimg = python.unwrapInstance(image.ImageObject, &image.ImageType, "py_image", obj, "Image") orelse return null;
+    return switch (pimg.data) {
+        .rgb => |imgv| imgv,
+        else => {
+            python.setTypeError("RGB image", obj);
+            return null;
+        },
+    };
+}
+
 fn fdm_set_target(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
     const fdm = python.unwrap(FeatureDistributionMatchingObject, "fdm", self_obj, "FeatureDistributionMatching") orelse return null;
 
@@ -81,31 +92,7 @@ fn fdm_set_target(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    const target_obj = params.image;
-
-    // Check if argument is an Image object and cast
-    if (target_obj == null) {
-        c.PyErr_SetString(c.PyExc_TypeError, "Object is null");
-        return null;
-    }
-    if (c.PyObject_IsInstance(target_obj, @ptrCast(&image.ImageType)) <= 0) {
-        c.PyErr_SetString(c.PyExc_TypeError, "Type mismatch");
-        return null;
-    }
-    const target_img_obj = python.safeCast(image.ImageObject, target_obj);
-
-    // Accept only RGB format
-    if (target_img_obj.py_image == null) {
-        python.setTypeError("Image object", target_obj);
-        return null;
-    }
-    const target_rgb: zignal.Image(Rgb) = switch (target_img_obj.py_image.?.data) {
-        .rgb => |imgv| imgv,
-        else => {
-            python.setTypeError("RGB image", target_obj);
-            return null;
-        },
-    };
+    const target_rgb = extractRgbImage(params.image) orelse return null;
     fdm.setTarget(target_rgb) catch |err| {
         switch (err) {
             error.OutOfMemory => python.setMemoryError("target image"),
@@ -142,30 +129,7 @@ fn fdm_set_source(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    const source_obj = params.image;
-
-    // Check if argument is an Image object and cast
-    if (source_obj == null) {
-        c.PyErr_SetString(c.PyExc_TypeError, "Object is null");
-        return null;
-    }
-    if (c.PyObject_IsInstance(source_obj, @ptrCast(&image.ImageType)) <= 0) {
-        c.PyErr_SetString(c.PyExc_TypeError, "Type mismatch");
-        return null;
-    }
-    const source_img_obj = python.safeCast(image.ImageObject, source_obj);
-
-    if (source_img_obj.py_image == null) {
-        python.setTypeError("Image object", source_obj);
-        return null;
-    }
-    const src_rgb: zignal.Image(Rgb) = switch (source_img_obj.py_image.?.data) {
-        .rgb => |imgv| imgv,
-        else => {
-            python.setTypeError("RGB image", source_obj);
-            return null;
-        },
-    };
+    const src_rgb = extractRgbImage(params.image) orelse return null;
     fdm.setSource(src_rgb) catch |err| {
         switch (err) {
             error.OutOfMemory => python.setMemoryError("source image"),
@@ -174,9 +138,9 @@ fn fdm_set_source(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     };
 
     const self = python.safeCast(FeatureDistributionMatchingObject, self_obj);
-    c.Py_IncRef(source_obj.?);
+    c.Py_IncRef(params.image.?);
     if (self.source_ref) |old_ref| c.Py_DecRef(old_ref);
-    self.source_ref = source_obj;
+    self.source_ref = params.image;
 
     return python.none();
 }
@@ -210,43 +174,8 @@ fn fdm_match(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
     };
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
-    const source_obj = params.source;
-    const target_obj = params.target;
-
-    // Check if both arguments are Image objects
-    if (c.PyObject_IsInstance(source_obj, @ptrCast(&image.ImageType)) != 1) {
-        c.PyErr_SetString(c.PyExc_TypeError, "First argument must be an Image object");
-        return null;
-    }
-
-    if (c.PyObject_IsInstance(target_obj, @ptrCast(&image.ImageType)) != 1) {
-        c.PyErr_SetString(c.PyExc_TypeError, "Second argument must be an Image object");
-        return null;
-    }
-
-    // Cast to ImageObject
-    const source_img_obj: *image.ImageObject = @ptrCast(source_obj.?);
-    const target_img_obj: *image.ImageObject = @ptrCast(target_obj.?);
-
-    // Accept only RGB format
-    if (source_img_obj.py_image == null or target_img_obj.py_image == null) {
-        c.PyErr_SetString(c.PyExc_TypeError, "Source and target must be Image objects");
-        return null;
-    }
-    const src_rgb2: zignal.Image(Rgb) = switch (source_img_obj.py_image.?.data) {
-        .rgb => |imgv| imgv,
-        else => {
-            python.setTypeError("RGB image", source_obj);
-            return null;
-        },
-    };
-    const dst_rgb2: zignal.Image(Rgb) = switch (target_img_obj.py_image.?.data) {
-        .rgb => |imgv| imgv,
-        else => {
-            python.setTypeError("RGB image", target_obj);
-            return null;
-        },
-    };
+    const src_rgb2 = extractRgbImage(params.source) orelse return null;
+    const dst_rgb2 = extractRgbImage(params.target) orelse return null;
 
     // Call match
     fdm.match(src_rgb2, dst_rgb2) catch |err| {
@@ -260,9 +189,9 @@ fn fdm_match(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
     };
 
     const self = python.safeCast(FeatureDistributionMatchingObject, self_obj);
-    c.Py_IncRef(source_obj.?);
+    c.Py_IncRef(params.source.?);
     if (self.source_ref) |old_ref| c.Py_DecRef(old_ref);
-    self.source_ref = source_obj;
+    self.source_ref = params.source;
 
     return python.none();
 }

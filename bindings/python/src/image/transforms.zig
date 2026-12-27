@@ -407,42 +407,15 @@ pub fn image_warp(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
             switch (kind) {
                 .similarity => {
                     const transform: *transforms.SimilarityTransformObject = @ptrCast(t_obj);
-                    const zignal_transform: zignal.geometry.SimilarityTransform(f32) = .{
-                        .matrix = .init(.{
-                            .{ @floatCast(transform.matrix[0][0]), @floatCast(transform.matrix[0][1]) },
-                            .{ @floatCast(transform.matrix[1][0]), @floatCast(transform.matrix[1][1]) },
-                        }),
-                        .bias = .init(.{
-                            .{@floatCast(transform.bias[0])},
-                            .{@floatCast(transform.bias[1])},
-                        }),
-                    };
-                    python.withoutGil(@TypeOf(img.*).warp, .{ img.*, python.io, warped_img, zignal_transform, m });
+                    python.withoutGil(@TypeOf(img.*).warp, .{ img.*, python.io, warped_img, transform.toZig(zignal.geometry.SimilarityTransform, f32), m });
                 },
                 .affine => {
                     const transform: *transforms.AffineTransformObject = @ptrCast(t_obj);
-                    const zignal_transform: zignal.geometry.AffineTransform(f32) = .{
-                        .matrix = .init(.{
-                            .{ @floatCast(transform.matrix[0][0]), @floatCast(transform.matrix[0][1]) },
-                            .{ @floatCast(transform.matrix[1][0]), @floatCast(transform.matrix[1][1]) },
-                        }),
-                        .bias = .init(.{
-                            .{@floatCast(transform.bias[0])},
-                            .{@floatCast(transform.bias[1])},
-                        }),
-                    };
-                    python.withoutGil(@TypeOf(img.*).warp, .{ img.*, python.io, warped_img, zignal_transform, m });
+                    python.withoutGil(@TypeOf(img.*).warp, .{ img.*, python.io, warped_img, transform.toZig(zignal.geometry.AffineTransform, f32), m });
                 },
                 .projective => {
                     const transform: *transforms.ProjectiveTransformObject = @ptrCast(t_obj);
-                    const zignal_transform: zignal.geometry.ProjectiveTransform(f32) = .{
-                        .matrix = .init(.{
-                            .{ @floatCast(transform.matrix[0][0]), @floatCast(transform.matrix[0][1]), @floatCast(transform.matrix[0][2]) },
-                            .{ @floatCast(transform.matrix[1][0]), @floatCast(transform.matrix[1][1]), @floatCast(transform.matrix[1][2]) },
-                            .{ @floatCast(transform.matrix[2][0]), @floatCast(transform.matrix[2][1]), @floatCast(transform.matrix[2][2]) },
-                        }),
-                    };
-                    python.withoutGil(@TypeOf(img.*).warp, .{ img.*, python.io, warped_img, zignal_transform, m });
+                    python.withoutGil(@TypeOf(img.*).warp, .{ img.*, python.io, warped_img, transform.toZig(f32), m });
                 },
             }
 

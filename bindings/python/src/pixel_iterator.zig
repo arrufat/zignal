@@ -8,7 +8,8 @@ const c = python.c;
 pub const PixelIteratorObject = extern struct {
     ob_base: c.PyObject,
     image_ref: ?*c.PyObject,
-    index: usize,
+    row: u32,
+    col: u32,
 };
 
 const pixel_iterator_doc =
@@ -32,11 +33,11 @@ const pixel_iterator_doc =
     \\- Use `Image.to_numpy()` when you need bulk numeric processing for best performance.
 ;
 
-fn pixel_iterator_dealloc(self_obj: ?*c.PyObject) callconv(.c) void {
-    const self: *PixelIteratorObject = @ptrCast(self_obj.?);
+fn pixelIteratorDeinit(self: *PixelIteratorObject) void {
     if (self.image_ref) |ref| c.Py_DecRef(ref);
-    python.typeOf(self_obj).*.tp_free.?(self_obj);
 }
+
+const pixel_iterator_dealloc = python.genericDealloc(PixelIteratorObject, pixelIteratorDeinit);
 
 fn pixel_iterator_iter(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
     const self = self_obj.?;
@@ -45,39 +46,41 @@ fn pixel_iterator_iter(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
 }
 
 fn pixel_iterator_next(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const self: *PixelIteratorObject = @ptrCast(self_obj.?);
-    if (self.image_ref == null) {
+    const self = python.safeCast(PixelIteratorObject, self_obj);
+    const img_ref = self.image_ref orelse {
         c.PyErr_SetNone(c.PyExc_StopIteration);
         return null;
-    }
+    };
 
-    const img_py: *ImageObject = @ptrCast(self.image_ref.?);
+    const img_py: *ImageObject = @ptrCast(@alignCast(img_ref));
     const pimg = img_py.py_image orelse {
         c.PyErr_SetNone(c.PyExc_StopIteration);
         return null;
     };
 
+    const rows = pimg.rows();
     const cols = pimg.cols();
-    if (self.index >= pimg.rows() * cols) {
+    if (self.row >= rows or cols == 0) {
         c.PyErr_SetNone(c.PyExc_StopIteration);
         return null;
     }
 
-    // Compute row/col and get pixel in native format
-    const row = self.index / cols;
-    const col = self.index % cols;
+    const row = self.row;
+    const col = self.col;
     const pixel_obj: ?*c.PyObject = switch (pimg.data) {
         .gray => |img| python.create(img.at(row, col).*),
-        .rgb => |img| color.createColorPyObject(img.at(row, col).*),
-        .rgba => |img| color.createColorPyObject(img.at(row, col).*),
+        inline .rgb, .rgba => |img| color.createColorPyObject(img.at(row, col).*),
     };
-
     if (pixel_obj == null) return null;
 
-    // Build tuple (row, col, pixel) using shared helper to manage refcounts
     const result = python.buildPixelTuple(row, col, pixel_obj) orelse return null;
 
-    self.index += 1;
+    if (col + 1 < cols) {
+        self.col = col + 1;
+    } else {
+        self.col = 0;
+        self.row = row + 1;
+    }
     return result;
 }
 
@@ -92,12 +95,12 @@ pub var PixelIteratorType = python.buildTypeObject(.{
 
 /// Creates a new iterator bound to the given Image object.
 pub fn new(image_obj: ?*c.PyObject) ?*c.PyObject {
-    if (c.PyType_Ready(&PixelIteratorType) < 0) return null;
     const it_obj: ?*PixelIteratorObject = @ptrCast(c.PyType_GenericAlloc(&PixelIteratorType, 0));
     if (it_obj == null) return null;
     if (image_obj) |img| c.Py_IncRef(img);
     it_obj.?.image_ref = image_obj;
-    it_obj.?.index = 0;
+    it_obj.?.row = 0;
+    it_obj.?.col = 0;
     return @ptrCast(it_obj);
 }
 

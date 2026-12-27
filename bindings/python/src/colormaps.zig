@@ -90,77 +90,46 @@ fn colormap_repr(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
 // Internal Factory Helper
 // ============================================================================
 
-fn create_colormap(type_obj: ?*c.PyObject, variant: ColormapVariant, args: ?*c.PyObject, kwds: ?*c.PyObject) ?*c.PyObject {
-    _ = type_obj;
+fn parseOptionalFloat(obj: ?*c.PyObject) !?f64 {
+    const o = obj orelse return null;
+    if (o == c.Py_None()) return null;
+    const val = c.PyFloat_AsDouble(o);
+    if (val == -1.0 and c.PyErr_Occurred() != null) return error.InvalidFloat;
+    return val;
+}
 
-    const Params = struct {
-        min: ?*c.PyObject = null,
-        max: ?*c.PyObject = null,
-    };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
+fn colormapFactory(comptime variant: ColormapVariant) fn (?*c.PyObject, ?*c.PyObject, ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    return struct {
+        fn create(_: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+            const Params = struct {
+                min: ?*c.PyObject = null,
+                max: ?*c.PyObject = null,
+            };
+            var params: Params = undefined;
+            python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    // Create new instance
-    const self: ?*ColormapObject = @ptrCast(c.PyType_GenericAlloc(&ColormapType, 0));
-    if (self) |obj| {
-        obj.map_type = variant;
+            const min_val = parseOptionalFloat(params.min) catch return null;
+            const max_val = parseOptionalFloat(params.max) catch return null;
 
-        if (params.min) |min_obj| {
-            if (min_obj == c.Py_None()) {
-                obj.has_min = false;
-            } else {
-                obj.min = c.PyFloat_AsDouble(min_obj);
-                if (c.PyErr_Occurred() != null) {
-                    c.Py_DecRef(@ptrCast(obj));
-                    return null;
-                }
-                obj.has_min = true;
+            const self: ?*ColormapObject = @ptrCast(c.PyType_GenericAlloc(&ColormapType, 0));
+            if (self) |obj| {
+                obj.map_type = variant;
+                obj.has_min = min_val != null;
+                obj.min = min_val orelse 0.0;
+                obj.has_max = max_val != null;
+                obj.max = max_val orelse 0.0;
             }
-        } else {
-            obj.has_min = false;
+            return @ptrCast(self);
         }
-
-        if (params.max) |max_obj| {
-            if (max_obj == c.Py_None()) {
-                obj.has_max = false;
-            } else {
-                obj.max = c.PyFloat_AsDouble(max_obj);
-                if (c.PyErr_Occurred() != null) {
-                    c.Py_DecRef(@ptrCast(obj));
-                    return null;
-                }
-                obj.has_max = true;
-            }
-        } else {
-            obj.has_max = false;
-        }
-    }
-
-    return @ptrCast(self);
+    }.create;
 }
 
-// ============================================================================
-// Static Factory Methods
-// ============================================================================
-
-fn colormap_jet(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    return create_colormap(type_obj, .jet, args, kwds);
+fn hasMin(self: *ColormapObject) bool {
+    return self.has_min;
 }
 
-fn colormap_heat(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    return create_colormap(type_obj, .heat, args, kwds);
-}
-
-fn colormap_turbo(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    return create_colormap(type_obj, .turbo, args, kwds);
-}
-
-fn colormap_viridis(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    return create_colormap(type_obj, .viridis, args, kwds);
-}
-
-fn colormap_inferno(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    return create_colormap(type_obj, .inferno, args, kwds);
+fn hasMax(self: *ColormapObject) bool {
+    return self.has_max;
 }
 
 // ============================================================================
@@ -170,26 +139,6 @@ fn get_type(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObj
     _ = closure;
     const self = python.safeCast(ColormapObject, self_obj);
     return python.create(@tagName(self.map_type));
-}
-
-fn get_min(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const self = python.safeCast(ColormapObject, self_obj);
-    if (self.has_min) {
-        return python.create(self.min);
-    } else {
-        return python.none();
-    }
-}
-
-fn get_max(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const self = python.safeCast(ColormapObject, self_obj);
-    if (self.has_max) {
-        return python.create(self.max);
-    } else {
-        return python.none();
-    }
 }
 
 // ============================================================================
@@ -252,14 +201,14 @@ pub const colormap_properties_metadata = [_]python.PropertyWithMetadata{
     },
     .{
         .name = "min",
-        .get = get_min,
+        .get = @ptrCast(@alignCast(python.getterOptionalFieldWhere(ColormapObject, "min", hasMin))),
         .set = null,
         .doc = "Minimum value for scaling (or None for auto)",
         .type = "float | None",
     },
     .{
         .name = "max",
-        .get = get_max,
+        .get = @ptrCast(@alignCast(python.getterOptionalFieldWhere(ColormapObject, "max", hasMax))),
         .set = null,
         .doc = "Maximum value for scaling (or None for auto)",
         .type = "float | None",
@@ -269,7 +218,7 @@ pub const colormap_properties_metadata = [_]python.PropertyWithMetadata{
 pub const colormap_methods_metadata = [_]python.MethodWithMetadata{
     .{
         .name = "jet",
-        .meth = @ptrCast(&colormap_jet),
+        .meth = @ptrCast(&colormapFactory(.jet)),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "min: float | None = None, max: float | None = None",
         .returns = "Colormap",
@@ -277,7 +226,7 @@ pub const colormap_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "heat",
-        .meth = @ptrCast(&colormap_heat),
+        .meth = @ptrCast(&colormapFactory(.heat)),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "min: float | None = None, max: float | None = None",
         .returns = "Colormap",
@@ -285,7 +234,7 @@ pub const colormap_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "turbo",
-        .meth = @ptrCast(&colormap_turbo),
+        .meth = @ptrCast(&colormapFactory(.turbo)),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "min: float | None = None, max: float | None = None",
         .returns = "Colormap",
@@ -293,7 +242,7 @@ pub const colormap_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "viridis",
-        .meth = @ptrCast(&colormap_viridis),
+        .meth = @ptrCast(&colormapFactory(.viridis)),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "min: float | None = None, max: float | None = None",
         .returns = "Colormap",
@@ -301,7 +250,7 @@ pub const colormap_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "inferno",
-        .meth = @ptrCast(&colormap_inferno),
+        .meth = @ptrCast(&colormapFactory(.inferno)),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "min: float | None = None, max: float | None = None",
         .returns = "Colormap",
