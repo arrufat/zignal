@@ -191,13 +191,56 @@ class TestImage:
         sub_img = zignal.Image.from_numpy(sub)
         assert (sub_img.rows, sub_img.cols) == (4, 3)
 
-        # Negative stride and read-only buffers rejected
+        # Negative stride rejected
         with pytest.raises(ValueError):
             zignal.Image.from_numpy(big[::-1])
-        ro = big.copy()
+
+        # Read-only contiguous, frombuffer, and strided arrays are copied into owned images
+        ro = np.arange(4 * 6 * 3, dtype=np.uint8).reshape((4, 6, 3))
         ro.setflags(write=False)
-        with pytest.raises(ValueError):
-            zignal.Image.from_numpy(ro)
+        img_ro = zignal.Image.from_numpy(ro)
+        assert np.array_equal(img_ro.to_numpy(), ro)
+        img_ro[0, 0] = (255, 255, 255)
+        assert not np.array_equal(img_ro.to_numpy(), ro)
+
+        buf = bytes(range(2 * 3 * 3))
+        from_buf = np.frombuffer(buf, dtype=np.uint8).reshape((2, 3, 3))
+        img_buf = zignal.Image.from_numpy(from_buf)
+        assert np.array_equal(img_buf.to_numpy(), from_buf)
+        img_buf[0, 0] = (99, 98, 97)
+        assert tuple(from_buf[0, 0]) == (0, 1, 2)
+
+        ro_strided = ro[:, 1:4, :]
+        img_ro_strided = zignal.Image.from_numpy(ro_strided)
+        assert (img_ro_strided.rows, img_ro_strided.cols) == (4, 3)
+        assert np.array_equal(img_ro_strided.to_numpy(), ro_strided)
+        img_ro_strided[0, 0] = (200, 201, 202)
+        assert not np.array_equal(img_ro_strided.to_numpy(), ro_strided)
+
+    def test_view_to_numpy_and_memoryview(self):
+        import io
+
+        img = zignal.Image(4, 6, dtype=zignal.Rgb)
+        base = img.to_numpy()
+        base[:] = np.arange(4 * 6 * 3, dtype=np.uint8).reshape((4, 6, 3))
+
+        view = img.view(zignal.Rectangle(1, 1, 4, 3))
+        assert (view.rows, view.cols) == (2, 3)
+
+        arr = view.to_numpy()
+        assert arr.shape == (2, 3, 3)
+        assert arr.dtype == np.uint8
+        assert np.array_equal(arr, base[1:3, 1:4])
+
+        arr[0, 0] = [250, 251, 252]
+        assert (img[1, 1].r, img[1, 1].g, img[1, 1].b) == (250, 251, 252)
+
+        mv = memoryview(view)
+        assert mv.shape == (2, 3, 3)
+        assert mv.c_contiguous is False
+
+        with pytest.raises(BufferError):
+            io.BytesIO().write(view)
 
     def test_view_invalid_rect_raises_type_error(self):
         img = zignal.Image(10, 10)

@@ -249,6 +249,10 @@ def test_numpy_buffer_lifetime_and_readonly():
     gc.collect()
     assert sys.getrefcount(m) == base_rc
 
+    mv_rect = memoryview(zignal.Matrix([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]))
+    assert mv_rect.c_contiguous is True
+    assert mv_rect.f_contiguous is False
+
     # Array outlives temporary Matrix without UAF
     arr = zignal.Matrix([[7.0, 8.0], [9.0, 10.0]]).to_numpy()
     gc.collect()

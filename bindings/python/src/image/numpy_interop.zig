@@ -34,11 +34,25 @@ fn image_getbuffer(self_obj: ?*c.PyObject, view: [*c]c.Py_buffer, flags: c_int) 
             const T = @TypeOf(img.data[0]);
             const channels = comptime if (T == u8) 1 else if (T == Rgb) 3 else if (T == Rgba) 4 else @compileError("unsupported type");
 
-            if ((fl & (c.PyBUF_C_CONTIGUOUS | c.PyBUF_ANY_CONTIGUOUS)) != 0 or (fl & c.PyBUF_STRIDES) == 0) {
-                if (!img.isContiguous()) {
-                    c.PyErr_SetString(c.PyExc_BufferError, "Image view is not contiguous");
-                    return -1;
-                }
+            const wants_nd = (fl & c.PyBUF_ND) == c.PyBUF_ND;
+            const wants_strides = (fl & c.PyBUF_STRIDES) == c.PyBUF_STRIDES;
+            const wants_c = (fl & c.PyBUF_C_CONTIGUOUS) == c.PyBUF_C_CONTIGUOUS;
+            const wants_f = (fl & c.PyBUF_F_CONTIGUOUS) == c.PyBUF_F_CONTIGUOUS;
+            const wants_any = (fl & c.PyBUF_ANY_CONTIGUOUS) == c.PyBUF_ANY_CONTIGUOUS;
+
+            const is_c_contig = img.isContiguous();
+            const non_unit_dims = @as(u8, @intFromBool(img.rows > 1)) +
+                @as(u8, @intFromBool(img.cols > 1)) +
+                @as(u8, @intFromBool(channels > 1));
+            const is_f_contig = is_c_contig and non_unit_dims <= 1;
+
+            if (wants_f and !is_f_contig) {
+                c.PyErr_SetString(c.PyExc_BufferError, "Image buffer is not Fortran-contiguous");
+                return -1;
+            }
+            if ((!wants_strides or wants_c or wants_any) and !is_c_contig) {
+                c.PyErr_SetString(c.PyExc_BufferError, "Image view is not contiguous");
+                return -1;
             }
 
             const extra_raw = c.PyMem_Malloc(@sizeOf(BufferExtra)) orelse {
@@ -63,10 +77,10 @@ fn image_getbuffer(self_obj: ?*c.PyObject, view: [*c]c.Py_buffer, flags: c_int) 
                 .len = @intCast(@as(usize, img.rows) * @as(usize, img.cols) * channels),
                 .itemsize = 1,
                 .readonly = 0,
-                .ndim = 3,
+                .ndim = if (wants_nd) 3 else 1,
                 .format = if ((fl & c.PyBUF_FORMAT) != 0) @constCast("B") else null,
-                .shape = if ((fl & c.PyBUF_ND) != 0) @ptrCast(&extra.shape[0]) else null,
-                .strides = if ((fl & c.PyBUF_STRIDES) != 0) @ptrCast(&extra.strides[0]) else null,
+                .shape = if (wants_nd) @ptrCast(&extra.shape[0]) else null,
+                .strides = if (wants_strides) @ptrCast(&extra.strides[0]) else null,
                 .suboffsets = null,
                 .internal = extra_raw,
             };
@@ -159,23 +173,40 @@ fn imageFromNumpyHelper(
     const slice_len = (@as(usize, rows) - 1) * @as(usize, row_stride_pixels) + @as(usize, cols);
     const data_slice = pixel_ptr[0..slice_len];
 
-    const img = Image(T){
+    const src_img = Image(T){
         .rows = rows,
         .cols = cols,
         .data = data_slice,
         .stride = row_stride_pixels,
     };
 
-    c.Py_IncRef(array_obj.?);
-    self.numpy_ref = array_obj;
-
-    const pimg = PyImage.createFrom(allocator, img, .borrowed) orelse {
-        c.Py_DecRef(@ptrCast(self));
-        python.setMemoryError("image");
-        return null;
-    };
-    self.py_image = pimg;
-    self.parent_ref = null;
+    if (buffer.readonly == 0) {
+        const pimg = PyImage.createFrom(allocator, src_img, .borrowed) orelse {
+            c.Py_DecRef(@ptrCast(self));
+            python.setMemoryError("image");
+            return null;
+        };
+        c.Py_IncRef(array_obj.?);
+        self.numpy_ref = array_obj;
+        self.py_image = pimg;
+        self.parent_ref = null;
+    } else {
+        var owned = Image(T).init(allocator, rows, cols) catch {
+            c.Py_DecRef(@ptrCast(self));
+            python.setMemoryError("image");
+            return null;
+        };
+        src_img.copy(owned);
+        const pimg = PyImage.createFrom(allocator, owned, .owned) orelse {
+            owned.deinit(allocator);
+            c.Py_DecRef(@ptrCast(self));
+            python.setMemoryError("image");
+            return null;
+        };
+        self.numpy_ref = null;
+        self.py_image = pimg;
+        self.parent_ref = null;
+    }
 
     return @ptrCast(self);
 }
@@ -183,10 +214,13 @@ fn imageFromNumpyHelper(
 pub const image_from_numpy_doc =
     \\Create Image from a NumPy array with dtype uint8.
     \\
-    \\Zero-copy is used for arrays with these shapes:
+    \\Zero-copy is used for writable arrays with these shapes:
     \\- Gray: (rows, cols, 1) → Image(Gray)
     \\- RGB: (rows, cols, 3) → Image(Rgb)
     \\- RGBA: (rows, cols, 4) → Image(Rgba)
+    \\
+    \\Read-only arrays (for example from `numpy.frombuffer()` or non-writable views)
+    \\are copied into an owned image instead of borrowed.
     \\
     \\The array can have row strides (e.g., from views or slicing) as long as pixels
     \\within each row are contiguous. For arrays with incompatible strides (e.g., transposed),
@@ -241,11 +275,6 @@ pub fn image_from_numpy(_: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject)
         return null;
     }
     defer c.PyBuffer_Release(&buffer);
-
-    if (buffer.readonly != 0) {
-        python.setValueError("Array must be writable", .{});
-        return null;
-    }
 
     if (buffer.format != null and (buffer.format[0] != 'B' or buffer.format[1] != 0)) {
         python.setTypeError("uint8 array", array_obj);

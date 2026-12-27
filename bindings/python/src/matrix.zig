@@ -262,6 +262,15 @@ fn matrix_getbuffer(self_obj: ?*c.PyObject, view: [*c]c.Py_buffer, flags: c_int)
         return -1;
     };
 
+    const wants_nd = (flags & c.PyBUF_ND) == c.PyBUF_ND;
+    const wants_strides = (flags & c.PyBUF_STRIDES) == c.PyBUF_STRIDES;
+    const wants_f = (flags & c.PyBUF_F_CONTIGUOUS) == c.PyBUF_F_CONTIGUOUS;
+    const non_unit_dims = @as(u8, @intFromBool(ptr.rows > 1)) + @as(u8, @intFromBool(ptr.cols > 1));
+    if (wants_f and non_unit_dims > 1) {
+        c.PyErr_SetString(c.PyExc_BufferError, "Matrix buffer is not Fortran-contiguous");
+        return -1;
+    }
+
     const BufferExtra = extern struct {
         shape: [2]c.Py_ssize_t,
         strides: [2]c.Py_ssize_t,
@@ -280,10 +289,10 @@ fn matrix_getbuffer(self_obj: ?*c.PyObject, view: [*c]c.Py_buffer, flags: c_int)
         .len = @intCast(@as(usize, ptr.rows) * @as(usize, ptr.cols) * @sizeOf(f64)),
         .itemsize = @sizeOf(f64),
         .readonly = 0,
-        .ndim = 2,
+        .ndim = if (wants_nd) 2 else 1,
         .format = if ((flags & c.PyBUF_FORMAT) != 0) @constCast("d") else null,
-        .shape = if ((flags & c.PyBUF_ND) != 0) @ptrCast(&extra.shape[0]) else null,
-        .strides = if ((flags & c.PyBUF_STRIDES) != 0) @ptrCast(&extra.strides[0]) else null,
+        .shape = if (wants_nd) @ptrCast(&extra.shape[0]) else null,
+        .strides = if (wants_strides) @ptrCast(&extra.strides[0]) else null,
         .suboffsets = null,
         .internal = extra_raw,
     };

@@ -66,6 +66,39 @@ class TestFDMBinding:
         gc.collect()
         fdm.update()
 
+    def test_fdm_match_keeps_source_alive(self):
+        import gc
+
+        fdm = zignal.FeatureDistributionMatching()
+        fdm.match(zignal.Image(4, 4, (50, 50, 50)), zignal.Image(4, 4, (200, 200, 200)))
+        gc.collect()
+        fdm.update()
+
+    def test_fdm_concurrent_shared_instance(self):
+        import threading
+
+        fdm = zignal.FeatureDistributionMatching()
+        errors = []
+
+        def worker(offset):
+            try:
+                src = zignal.Image(8, 8, (50 + offset, 60 + offset, 70 + offset))
+                dst = zignal.Image(8, 8, (150 - offset, 160 - offset, 170 - offset))
+                for _ in range(20):
+                    fdm.set_target(dst)
+                    fdm.set_source(src)
+                    fdm.update()
+                    fdm.match(src, dst)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i * 3,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert errors == []
+
 
 class TestFDMErrors:
     def test_fdm_none_arguments(self):
