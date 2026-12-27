@@ -174,7 +174,7 @@ fn pca_fit(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callc
     const components: ?u32 = if (params.num_components < 0) null else @intCast(params.num_components);
 
     // Fit the PCA model
-    python.withoutGil(@TypeOf(pca.*).fit, .{ pca, python.io, matrix_ptr.*, components }) catch |err| {
+    pca.fit(python.io, matrix_ptr.*, components) catch |err| {
         switch (err) {
             error.NoVectors => python.setValueError("No data provided", .{}),
             error.InsufficientData => python.setValueError("Need at least 2 samples for PCA", .{}),
@@ -261,7 +261,7 @@ fn pca_transform(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject)
 
     const matrix_ptr = unwrapMatrix(params.data) orelse return null;
 
-    const transformed = python.withoutGil(@TypeOf(pca.*).transform, .{ pca.*, python.io, matrix_ptr.* }) catch |err| {
+    const transformed = pca.transform(python.io, matrix_ptr.*) catch |err| {
         switch (err) {
             error.NotFitted => python.setRuntimeError("PCA has not been fitted yet", .{}),
             error.DimensionMismatch => python.setValueError("Data dimension ({}) doesn't match fitted data dimension ({})", .{ matrix_ptr.cols, pca.dim }),
