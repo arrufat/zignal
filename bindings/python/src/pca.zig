@@ -79,6 +79,10 @@ fn pca_init(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) call
     const self = python.safeCast(PCAObject, self_obj);
 
     const pca_ptr = python.allocate(Pca(f64), .{allocator}) catch return -1;
+    if (self.pca_ptr) |old| {
+        old.deinit();
+        allocator.destroy(old);
+    }
     self.pca_ptr = pca_ptr;
 
     return 0;

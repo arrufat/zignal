@@ -16,6 +16,8 @@ pub const FeatureDistributionMatchingObject = extern struct {
     ob_base: c.PyObject,
     /// Heap-allocated FDM state.
     fdm: ?*FeatureDistributionMatching(Rgb),
+    /// Keeps the Python Image alive while FDM holds a non-owning source view.
+    source_ref: ?*c.PyObject,
 };
 
 const fdm_new = python.genericNew(FeatureDistributionMatchingObject);
@@ -24,12 +26,19 @@ fn fdm_init(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) call
     _ = args;
     _ = kwds;
     const self = python.safeCast(FeatureDistributionMatchingObject, self_obj);
-    self.fdm = python.allocate(FeatureDistributionMatching(Rgb), .{allocator}) catch return -1;
+    const new_fdm = python.allocate(FeatureDistributionMatching(Rgb), .{allocator}) catch return -1;
+    if (self.fdm) |old| python.destroyHeapObject(FeatureDistributionMatching(Rgb), old);
+    if (self.source_ref) |old_ref| {
+        c.Py_DecRef(old_ref);
+        self.source_ref = null;
+    }
+    self.fdm = new_fdm;
     return 0;
 }
 
 /// Cleanup hook for `genericDealloc`.
 fn fdmDeinit(self: *FeatureDistributionMatchingObject) void {
+    if (self.source_ref) |ref| c.Py_DecRef(ref);
     python.destroyHeapObject(FeatureDistributionMatching(Rgb), self.fdm);
 }
 
@@ -166,6 +175,11 @@ fn fdm_set_source(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
         return null;
     };
 
+    const self = python.safeCast(FeatureDistributionMatchingObject, self_obj);
+    c.Py_IncRef(source_obj.?);
+    if (self.source_ref) |old_ref| c.Py_DecRef(old_ref);
+    self.source_ref = source_obj;
+
     const none = c.Py_None();
     c.Py_IncRef(none);
     return none;
@@ -248,6 +262,11 @@ fn fdm_match(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
         }
         return null;
     };
+
+    const self = python.safeCast(FeatureDistributionMatchingObject, self_obj);
+    c.Py_IncRef(source_obj.?);
+    if (self.source_ref) |old_ref| c.Py_DecRef(old_ref);
+    self.source_ref = source_obj;
 
     const none = c.Py_None();
     c.Py_IncRef(none);

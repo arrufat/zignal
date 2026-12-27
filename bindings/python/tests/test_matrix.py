@@ -209,6 +209,58 @@ def test_rank_and_pinv():
     assert isinstance(pinv, zignal.Matrix)
     assert pinv.shape == (2, 3)
 
+    # Tolerance kwarg is actually parsed and honored
+    diag = zignal.Matrix([[1.0, 0.0], [0.0, 1e-4]])
+    pinv_loose = diag.pinv(tolerance=1e-2)
+    pinv_tight = diag.pinv(tolerance=1e-6)
+    assert pinv_loose[1, 1] == pytest.approx(0.0)
+    assert pinv_tight[1, 1] == pytest.approx(1e4)
+
+
+def test_negative_index_out_of_bounds():
+    m = zignal.Matrix([[1, 2], [3, 4]])
+    with pytest.raises(IndexError):
+        _ = m[-100, 0]
+    with pytest.raises(IndexError):
+        m[-100, 0] = 5.0
+    with pytest.raises(IndexError):
+        m.row(-100)
+    with pytest.raises(IndexError):
+        m.col(-100)
+
+
+def test_numpy_buffer_lifetime_and_readonly():
+    import gc
+    import sys
+
+    m = zignal.Matrix([[1.0, 2.0], [3.0, 4.0]])
+    base_rc = sys.getrefcount(m)
+    arr = m.to_numpy()
+    assert sys.getrefcount(m) > base_rc
+    assert arr.shape == (2, 2)
+    arr[0, 1] = 42.0
+    assert m[0, 1] == pytest.approx(42.0)
+
+    # memoryview protocol works directly
+    mv = memoryview(m)
+    assert mv.shape == (2, 2)
+    del mv
+    del arr
+    gc.collect()
+    assert sys.getrefcount(m) == base_rc
+
+    # Array outlives temporary Matrix without UAF
+    arr = zignal.Matrix([[7.0, 8.0], [9.0, 10.0]]).to_numpy()
+    gc.collect()
+    assert np.allclose(arr, [[7.0, 8.0], [9.0, 10.0]])
+
+    # Read-only aligned buffer must not share mutable memory
+    ro = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float64)
+    ro.setflags(write=False)
+    m_ro = zignal.Matrix.from_numpy(ro)
+    m_ro[0, 0] = 99.0
+    assert ro[0, 0] == 1.0
+
 
 def test_lu_decomposition():
     """Test LU decomposition returns dict with correct structure."""

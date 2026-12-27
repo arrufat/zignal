@@ -25,6 +25,7 @@ fn running_stats_init(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyOb
     const self = python.safeCast(RunningStatsObject, self_obj);
 
     const stats_ptr = python.allocate(RunningStats, .{}) catch return -1;
+    if (self.stats_ptr) |old| allocator.destroy(old);
     self.stats_ptr = stats_ptr;
 
     return 0;

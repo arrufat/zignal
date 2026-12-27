@@ -315,24 +315,25 @@ fn canvas_init(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) c
 
     const image: *image_module.ImageObject = @ptrCast(params.image.?);
 
-    // Keep reference to parent Image to prevent garbage collection
-    c.Py_IncRef(params.image.?);
-    self.image_ref = params.image;
-
     // Initialize based on image format
-    if (image.py_image) |pimg| {
-        const py_canvas = allocator.create(PyCanvas) catch {
-            c.Py_DecRef(params.image.?);
-            python.setMemoryError("PyCanvas");
-            return -1;
-        };
-        py_canvas.* = PyCanvas.initFromPyImage(allocator, pimg);
-        self.py_canvas = py_canvas;
-    } else {
-        c.Py_DecRef(params.image.?);
+    const pimg = image.py_image orelse {
         python.setValueError("Image not initialized", .{});
         return -1;
-    }
+    };
+
+    const py_canvas = allocator.create(PyCanvas) catch {
+        python.setMemoryError("PyCanvas");
+        return -1;
+    };
+    py_canvas.* = PyCanvas.initFromPyImage(allocator, pimg);
+
+    // Replace any previous state if __init__ is called more than once.
+    if (self.py_canvas) |old| allocator.destroy(old);
+    if (self.image_ref) |old_ref| c.Py_DecRef(old_ref);
+
+    c.Py_IncRef(params.image.?);
+    self.image_ref = params.image;
+    self.py_canvas = py_canvas;
 
     return 0;
 }

@@ -165,6 +165,45 @@ class TestImage:
         with pytest.raises(ValueError):
             zignal.Image.from_numpy(np.zeros((2, 3, 2), dtype=np.uint8))
 
+    def test_numpy_buffer_refcount_and_validation(self):
+        import gc
+        import sys
+
+        assert "os" not in zignal.__all__
+
+        img = zignal.Image(4, 6, (1, 2, 3), dtype=zignal.Rgb)
+        base_rc = sys.getrefcount(img)
+        arr = img.to_numpy()
+        assert sys.getrefcount(img) > base_rc
+        arr[1, 2] = [10, 20, 30]
+        assert (img[1, 2].r, img[1, 2].g, img[1, 2].b) == (10, 20, 30)
+
+        mv = memoryview(img)
+        assert mv.shape == (4, 6, 3)
+        del mv
+        del arr
+        gc.collect()
+        assert sys.getrefcount(img) == base_rc
+
+        # Strided slice view works
+        big = np.zeros((4, 6, 3), dtype=np.uint8)
+        sub = big[:, 1:4, :]
+        sub_img = zignal.Image.from_numpy(sub)
+        assert (sub_img.rows, sub_img.cols) == (4, 3)
+
+        # Negative stride and read-only buffers rejected
+        with pytest.raises(ValueError):
+            zignal.Image.from_numpy(big[::-1])
+        ro = big.copy()
+        ro.setflags(write=False)
+        with pytest.raises(ValueError):
+            zignal.Image.from_numpy(ro)
+
+    def test_view_invalid_rect_raises_type_error(self):
+        img = zignal.Image(10, 10)
+        with pytest.raises(TypeError):
+            img.view("bad")
+
     def test_ssim_matches_zig(self):
         img = zignal.Image(16, 16, (10, 20, 30), dtype=zignal.Rgb)
         noisy = img.copy()

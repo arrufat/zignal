@@ -284,9 +284,57 @@ const matrix_to_numpy_doc =
     \\```
 ;
 
+fn matrix_getbuffer(self_obj: ?*c.PyObject, view: [*c]c.Py_buffer, flags: c_int) callconv(.c) c_int {
+    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse {
+        python.clearError();
+        c.PyErr_SetString(c.PyExc_BufferError, "Matrix not initialized");
+        return -1;
+    };
+
+    const BufferExtra = extern struct {
+        shape: [2]c.Py_ssize_t,
+        strides: [2]c.Py_ssize_t,
+    };
+    const extra_raw = c.PyMem_Malloc(@sizeOf(BufferExtra)) orelse {
+        python.setMemoryError("buffer metadata");
+        return -1;
+    };
+    const extra: *BufferExtra = @ptrCast(@alignCast(extra_raw));
+    extra.shape = .{ @intCast(ptr.rows), @intCast(ptr.cols) };
+    extra.strides = .{ @intCast(@as(usize, ptr.cols) * @sizeOf(f64)), @sizeOf(f64) };
+
+    view.* = .{
+        .buf = @ptrCast(ptr.items.ptr),
+        .obj = self_obj,
+        .len = @intCast(@as(usize, ptr.rows) * @as(usize, ptr.cols) * @sizeOf(f64)),
+        .itemsize = @sizeOf(f64),
+        .readonly = 0,
+        .ndim = 2,
+        .format = if ((flags & c.PyBUF_FORMAT) != 0) @constCast("d") else null,
+        .shape = if ((flags & c.PyBUF_ND) != 0) @ptrCast(&extra.shape[0]) else null,
+        .strides = if ((flags & c.PyBUF_STRIDES) != 0) @ptrCast(&extra.strides[0]) else null,
+        .suboffsets = null,
+        .internal = extra_raw,
+    };
+    c.Py_IncRef(self_obj);
+    return 0;
+}
+
+fn matrix_releasebuffer(_: ?*c.PyObject, view: [*c]c.Py_buffer) callconv(.c) void {
+    if (view.*.internal) |extra_raw| {
+        c.PyMem_Free(extra_raw);
+        view.*.internal = null;
+    }
+}
+
+var matrix_as_buffer = c.PyBufferProcs{
+    .bf_getbuffer = matrix_getbuffer,
+    .bf_releasebuffer = matrix_releasebuffer,
+};
+
 fn matrix_to_numpy(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
     _ = args;
-    const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
+    _ = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
 
     // Import numpy
     const np_module = c.PyImport_ImportModule("numpy") orelse {
@@ -295,60 +343,13 @@ fn matrix_to_numpy(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.
     };
     defer c.Py_DecRef(np_module);
 
-    // Create a memoryview from our matrix data
-    var buffer = c.Py_buffer{
-        .buf = @ptrCast(ptr.items.ptr),
-        .obj = self_obj,
-        .len = @intCast(ptr.rows * ptr.cols * @sizeOf(f64)),
-        .itemsize = @sizeOf(f64),
-        .readonly = 0,
-        .ndim = 2,
-        .format = @ptrCast(@constCast("d")), // 'd' for double/float64
-        .shape = null,
-        .strides = null,
-        .suboffsets = null,
-        .internal = null,
-    };
+    const np_asarray = c.PyObject_GetAttrString(np_module, "asarray") orelse return null;
+    defer c.Py_DecRef(np_asarray);
 
-    // Set up shape and strides
-    var shape = [_]c.Py_ssize_t{ @intCast(ptr.rows), @intCast(ptr.cols) };
-    var strides = [_]c.Py_ssize_t{ @intCast(ptr.cols * @sizeOf(f64)), @sizeOf(f64) };
-    buffer.shape = &shape;
-    buffer.strides = &strides;
+    const args_tuple = c.Py_BuildValue("(O)", self_obj) orelse return null;
+    defer c.Py_DecRef(args_tuple);
 
-    // Create memoryview
-    const memview = c.PyMemoryView_FromBuffer(&buffer) orelse return null;
-    defer c.Py_DecRef(memview);
-
-    // Get numpy.frombuffer function
-    const frombuffer = c.PyObject_GetAttrString(np_module, "frombuffer") orelse return null;
-    defer c.Py_DecRef(frombuffer);
-
-    // Call numpy.frombuffer with dtype='float64'
-    const dtype_str = python.create("float64") orelse return null;
-    defer c.Py_DecRef(dtype_str);
-
-    const flat_array = c.PyObject_CallFunctionObjArgs(frombuffer, memview, dtype_str, @as(?*c.PyObject, null)) orelse return null;
-    defer c.Py_DecRef(flat_array);
-
-    const rows_obj = python.create(ptr.rows) orelse return null;
-    const cols_obj = python.create(ptr.cols) orelse {
-        c.Py_DecRef(rows_obj);
-        return null;
-    };
-
-    const shape_tuple = c.PyTuple_New(2) orelse {
-        c.Py_DecRef(rows_obj);
-        c.Py_DecRef(cols_obj);
-        return null;
-    };
-
-    _ = c.PyTuple_SetItem(shape_tuple, 0, rows_obj);
-    _ = c.PyTuple_SetItem(shape_tuple, 1, cols_obj);
-
-    defer c.Py_DecRef(shape_tuple);
-
-    return python.callMethodBorrowingArgs(flat_array, "reshape", shape_tuple);
+    return c.PyObject_CallObject(np_asarray, args_tuple);
 }
 
 const matrix_from_numpy_doc =
@@ -438,7 +439,7 @@ fn matrix_from_numpy(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObj
     const simd_align = 64;
     const is_aligned = if (buffer.buf) |ptr| (@intFromPtr(ptr) % simd_align == 0) else false;
 
-    if (is_aligned) {
+    if (is_aligned and buffer.readonly == 0) {
         const data_slice = @as([*]align(simd_align) f64, @ptrCast(@alignCast(buffer.buf.?)))[0 .. rows * cols];
         matrix_ptr.* = Matrix(f64){
             .items = data_slice,
@@ -475,6 +476,15 @@ fn matrix_from_numpy(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObj
     return @ptrCast(self);
 }
 
+fn resolveIndex(idx: i64, dim: u32, comptime err_msg: []const u8) ?u32 {
+    const adj = if (idx < 0) @as(i64, dim) + idx else idx;
+    if (adj < 0 or adj >= @as(i64, dim)) {
+        python.setIndexError(err_msg, .{});
+        return null;
+    }
+    return @intCast(adj);
+}
+
 // Indexing support
 fn matrix_getitem(self_obj: ?*c.PyObject, key: ?*c.PyObject) callconv(.c) ?*c.PyObject {
     const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
@@ -490,25 +500,11 @@ fn matrix_getitem(self_obj: ?*c.PyObject, key: ?*c.PyObject) callconv(.c) ?*c.Py
         const row_obj = c.PyTuple_GetItem(key, 0);
         const col_obj = c.PyTuple_GetItem(key, 1);
 
-        const irow = python.parse(isize, row_obj) catch return null;
-        const icol = python.parse(isize, col_obj) catch return null;
+        const irow = python.parse(i64, row_obj) catch return null;
+        const icol = python.parse(i64, col_obj) catch return null;
 
-        // Handle negative indices
-        const actual_row: u32 = if (irow < 0)
-            @intCast(@as(isize, @intCast(ptr.rows)) + irow)
-        else
-            @intCast(irow);
-
-        const actual_col: u32 = if (icol < 0)
-            @intCast(@as(isize, @intCast(ptr.cols)) + icol)
-        else
-            @intCast(icol);
-
-        // Bounds checking
-        if (actual_row >= ptr.rows or actual_col >= ptr.cols) {
-            python.setIndexError("Matrix index out of bounds", .{});
-            return null;
-        }
+        const actual_row = resolveIndex(irow, ptr.rows, "Matrix index out of bounds") orelse return null;
+        const actual_col = resolveIndex(icol, ptr.cols, "Matrix index out of bounds") orelse return null;
 
         const value = ptr.at(actual_row, actual_col).*;
         return python.create(value);
@@ -532,25 +528,11 @@ fn matrix_setitem(self_obj: ?*c.PyObject, key: ?*c.PyObject, value: ?*c.PyObject
         const row_obj = c.PyTuple_GetItem(key, 0);
         const col_obj = c.PyTuple_GetItem(key, 1);
 
-        const row = python.parse(c_long, row_obj) catch return -1;
-        const col = python.parse(c_long, col_obj) catch return -1;
+        const row = python.parse(i64, row_obj) catch return -1;
+        const col = python.parse(i64, col_obj) catch return -1;
 
-        // Handle negative indices
-        const actual_row: u32 = if (row < 0)
-            @intCast(@as(i64, ptr.rows) + row)
-        else
-            @intCast(row);
-
-        const actual_col: u32 = if (col < 0)
-            @intCast(@as(i64, ptr.cols) + col)
-        else
-            @intCast(col);
-
-        // Bounds checking
-        if (actual_row >= ptr.rows or actual_col >= ptr.cols) {
-            python.setIndexError("Matrix index out of bounds", .{});
-            return -1;
-        }
+        const actual_row = resolveIndex(row, ptr.rows, "Matrix index out of bounds") orelse return -1;
+        const actual_col = resolveIndex(col, ptr.cols, "Matrix index out of bounds") orelse return -1;
 
         // Get the value as a float
         const val = python.parse(f64, value) catch return -1;
@@ -776,15 +758,19 @@ fn matrix_inplace_truediv(self_obj: ?*c.PyObject, other: ?*c.PyObject) callconv(
 
 /// Converts a Zig Matrix (or its error) to a Python MatrixObject.
 fn matrixToObject(matrix_or_err: MatrixResult) ?*c.PyObject {
-    const matrix = matrix_or_err catch |e| {
+    var matrix = matrix_or_err catch |e| {
         python.mapZigError(e, "Matrix");
         return null;
     };
 
     const self: ?*MatrixObject = @ptrCast(c.PyType_GenericAlloc(@ptrCast(&MatrixType), 0));
-    if (self == null) return null;
+    if (self == null) {
+        matrix.deinit();
+        return null;
+    }
 
     const matrix_ptr = allocator.create(Matrix(f64)) catch {
+        matrix.deinit();
         c.Py_DecRef(@ptrCast(self));
         python.setMemoryError("Matrix");
         return null;
@@ -1554,16 +1540,7 @@ fn matrix_row_method(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObj
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
     const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const idx: u32 = if (params.idx < 0)
-        @intCast(@as(i64, ptr.rows) + params.idx)
-    else
-        @intCast(params.idx);
-
-    if (idx >= ptr.rows) {
-        python.setIndexError("Row index out of bounds", .{});
-        return null;
-    }
+    const idx = resolveIndex(params.idx, ptr.rows, "Row index out of bounds") orelse return null;
 
     const result_matrix = ptr.row(idx);
     return matrixToObject(result_matrix);
@@ -1585,16 +1562,7 @@ fn matrix_col_method(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObj
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
     const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
-
-    const idx: u32 = if (params.idx < 0)
-        @intCast(@as(i64, ptr.cols) + params.idx)
-    else
-        @intCast(params.idx);
-
-    if (idx >= ptr.cols) {
-        python.setIndexError("Column index out of bounds", .{});
-        return null;
-    }
+    const idx = resolveIndex(params.idx, ptr.cols, "Column index out of bounds") orelse return null;
 
     const result_matrix = ptr.col(idx);
     return matrixToObject(result_matrix);
@@ -1734,14 +1702,19 @@ const matrix_pinv_doc =
 ;
 
 fn matrix_pinv_method(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const Params = struct { tolerance: ?f64 = null };
+    const Params = struct { tolerance: ?*c.PyObject = null };
     var params: Params = .{};
     python.parseArgs(Params, args, kwds, &params) catch return null;
+
+    const tolerance: ?f64 = if (params.tolerance) |tol_obj|
+        if (tol_obj == c.Py_None()) null else python.parse(f64, tol_obj) catch return null
+    else
+        null;
 
     const ptr = python.unwrap(MatrixObject, "matrix_ptr", self_obj, "Matrix") orelse return null;
 
     const options = Matrix(f64).PinvOptions{
-        .tolerance = params.tolerance,
+        .tolerance = tolerance,
         .effective_rank = null,
     };
 
@@ -2506,4 +2479,5 @@ pub var MatrixType = python.buildTypeObject(.{
     .str = matrix_str,
     .as_mapping = &matrix_as_mapping,
     .as_number = &matrix_as_number,
+    .as_buffer = &matrix_as_buffer,
 });
