@@ -105,7 +105,7 @@ pub fn FeatureDistributionMatching(comptime T: type) type {
         /// This computes and stores the target statistics for reuse.
         pub fn setTarget(self: *Self, target_image: Image(T)) !void {
             var stats = CovarianceStats(3, f64).init();
-            var new_is_grayscale = T == u8;
+            var new_is_grayscale = true;
 
             // Pass 1: Accumulate statistics (row-by-row to respect non-contiguous views)
             for (0..target_image.rows) |r| {
@@ -244,7 +244,9 @@ pub fn FeatureDistributionMatching(comptime T: type) type {
                             const val = @as(f64, convertColor(u8, pixel.*)) / 255.0;
                             const result = clamp(val * scale + offset, 0, 1);
                             const res_u8: u8 = @round(255.0 * result);
-                            pixel.* = .{ .r = res_u8, .g = res_u8, .b = res_u8 };
+                            pixel.r = res_u8;
+                            pixel.g = res_u8;
+                            pixel.b = res_u8;
                         }
                     }
                 }
@@ -777,4 +779,67 @@ test "FeatureDistributionMatching.setTarget: preserves state on allocation failu
     failing.fail_index = std.math.maxInt(usize);
     try fdm.setSource(source);
     try fdm.update();
+}
+
+test "FeatureDistributionMatching.setTarget: detects grayscale RGB target" {
+    const allocator = testing.allocator;
+
+    var gray_target: Image(Rgb) = try .init(allocator, 8, 8);
+    defer gray_target.deinit(allocator);
+    for (gray_target.data, 0..) |*pixel, i| {
+        const v: u8 = @intCast(30 + (i * 3) % 180);
+        pixel.* = .{ .r = v, .g = v, .b = v };
+    }
+
+    var color_target: Image(Rgb) = try .init(allocator, 8, 8);
+    defer color_target.deinit(allocator);
+    for (color_target.data, 0..) |*pixel, i| {
+        pixel.* = .{
+            .r = @intCast((i * 7) % 255),
+            .g = @intCast((i * 11) % 255),
+            .b = @intCast((i * 13) % 255),
+        };
+    }
+
+    var fdm: FeatureDistributionMatching(Rgb) = .init(allocator);
+    defer fdm.deinit();
+
+    try fdm.setTarget(gray_target);
+    try expectEqual(true, fdm.target_is_grayscale);
+
+    try fdm.setTarget(color_target);
+    try expectEqual(false, fdm.target_is_grayscale);
+}
+
+test "FeatureDistributionMatching.match: preserves alpha with grayscale target" {
+    const allocator = testing.allocator;
+
+    var source: Image(Rgba) = try .init(allocator, 8, 8);
+    defer source.deinit(allocator);
+    var target: Image(Rgba) = try .init(allocator, 8, 8);
+    defer target.deinit(allocator);
+
+    const alphas = [_]u8{ 50, 128, 255 };
+    for (0..source.data.len) |i| {
+        source.data[i] = .{
+            .r = @intCast(20 + (i * 9) % 180),
+            .g = @intCast(40 + (i * 5) % 160),
+            .b = @intCast(60 + (i * 13) % 140),
+            .a = alphas[i % alphas.len],
+        };
+        const v: u8 = @intCast(50 + (i * 3) % 150);
+        target.data[i] = .{ .r = v, .g = v, .b = v, .a = 255 };
+    }
+
+    var fdm: FeatureDistributionMatching(Rgba) = .init(allocator);
+    defer fdm.deinit();
+
+    try fdm.match(source, target);
+    try expectEqual(true, fdm.target_is_grayscale);
+
+    for (source.data, 0..) |pixel, i| {
+        try expectEqual(pixel.r, pixel.g);
+        try expectEqual(pixel.g, pixel.b);
+        try expectEqual(alphas[i % alphas.len], pixel.a);
+    }
 }
