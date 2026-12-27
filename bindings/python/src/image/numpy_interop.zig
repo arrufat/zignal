@@ -21,73 +21,88 @@ const BufferExtra = extern struct {
     strides: [3]c.Py_ssize_t,
 };
 
-/// Converts a zignal.Image to a NumPy array.
-fn imageToNumpyHelper(self_obj: ?*c.PyObject, img: anytype) ?*c.PyObject {
-    const T = @TypeOf(img.data[0]);
-    const channels = comptime if (T == u8) 1 else if (T == Rgb) 3 else if (T == Rgba) 4 else @compileError("unsupported type");
+/// Exports an image buffer via Python's buffer protocol.
+fn image_getbuffer(self_obj: ?*c.PyObject, view: [*c]c.Py_buffer, flags: c_int) callconv(.c) c_int {
+    const self = python.safeCast(ImageObject, self_obj);
+    const pimg = self.py_image orelse {
+        c.PyErr_SetString(c.PyExc_BufferError, "Image not initialized");
+        return -1;
+    };
 
+    return pimg.dispatch(.{ self_obj, view, flags }, struct {
+        fn apply(img: anytype, s_obj: ?*c.PyObject, v: [*c]c.Py_buffer, fl: c_int) c_int {
+            const T = @TypeOf(img.data[0]);
+            const channels = comptime if (T == u8) 1 else if (T == Rgb) 3 else if (T == Rgba) 4 else @compileError("unsupported type");
+
+            if ((fl & (c.PyBUF_C_CONTIGUOUS | c.PyBUF_ANY_CONTIGUOUS)) != 0 or (fl & c.PyBUF_STRIDES) == 0) {
+                if (!img.isContiguous()) {
+                    c.PyErr_SetString(c.PyExc_BufferError, "Image view is not contiguous");
+                    return -1;
+                }
+            }
+
+            const extra_raw = c.PyMem_Malloc(@sizeOf(BufferExtra)) orelse {
+                python.setMemoryError("buffer metadata");
+                return -1;
+            };
+            const extra: *BufferExtra = @ptrCast(@alignCast(extra_raw));
+            extra.shape = .{
+                @intCast(img.rows),
+                @intCast(img.cols),
+                channels,
+            };
+            extra.strides = .{
+                @intCast(img.stride * @sizeOf(T)),
+                @sizeOf(T),
+                if (channels == 1) @sizeOf(T) else 1,
+            };
+
+            v.* = .{
+                .buf = @ptrCast(img.data.ptr),
+                .obj = s_obj,
+                .len = @intCast(@as(usize, img.rows) * @as(usize, img.cols) * channels),
+                .itemsize = 1,
+                .readonly = 0,
+                .ndim = 3,
+                .format = if ((fl & c.PyBUF_FORMAT) != 0) @constCast("B") else null,
+                .shape = if ((fl & c.PyBUF_ND) != 0) @ptrCast(&extra.shape[0]) else null,
+                .strides = if ((fl & c.PyBUF_STRIDES) != 0) @ptrCast(&extra.strides[0]) else null,
+                .suboffsets = null,
+                .internal = extra_raw,
+            };
+            c.Py_IncRef(s_obj);
+            return 0;
+        }
+    }.apply);
+}
+
+fn image_releasebuffer(_: ?*c.PyObject, view: [*c]c.Py_buffer) callconv(.c) void {
+    if (view.*.internal) |extra_raw| {
+        c.PyMem_Free(extra_raw);
+        view.*.internal = null;
+    }
+}
+
+pub var image_as_buffer = c.PyBufferProcs{
+    .bf_getbuffer = image_getbuffer,
+    .bf_releasebuffer = image_releasebuffer,
+};
+
+/// Converts a zignal.Image to a NumPy array via the buffer protocol.
+fn imageToNumpyHelper(self_obj: ?*c.PyObject) ?*c.PyObject {
     const np_module = c.PyImport_ImportModule("numpy") orelse {
         python.setValueError("NumPy is not installed. Please install it with: pip install numpy", .{});
         return null;
     };
     defer c.Py_DecRef(np_module);
 
-    const extra_raw = c.PyMem_Malloc(@sizeOf(BufferExtra)) orelse {
-        python.setMemoryError("buffer metadata");
-        return null;
-    };
-    const extra: *BufferExtra = @ptrCast(@alignCast(extra_raw));
-    var cleanup_extra = true;
-    defer if (cleanup_extra) c.PyMem_Free(extra_raw);
-
-    extra.shape = .{
-        @intCast(img.rows),
-        @intCast(img.cols),
-        channels,
-    };
-    extra.strides = .{
-        @intCast(img.stride * @sizeOf(T)),
-        @sizeOf(T),
-        if (channels == 1) @sizeOf(T) else 1,
-    };
-
-    var buffer = c.Py_buffer{
-        .buf = @ptrCast(img.data.ptr),
-        .obj = self_obj,
-        .len = @intCast(img.data.len * @sizeOf(T)),
-        .itemsize = 1,
-        .readonly = 0,
-        .ndim = 3,
-        .format = @constCast("B"),
-        .shape = @ptrCast(&extra.shape[0]),
-        .strides = @ptrCast(&extra.strides[0]),
-        .suboffsets = null,
-        .internal = extra_raw,
-    };
-    c.Py_IncRef(self_obj);
-
-    const memview = c.PyMemoryView_FromBuffer(&buffer) orelse {
-        c.Py_DecRef(self_obj);
-        return null;
-    };
-    cleanup_extra = false;
-
-    const np_asarray = c.PyObject_GetAttrString(np_module, "asarray") orelse {
-        c.Py_DecRef(memview);
-        return null;
-    };
+    const np_asarray = c.PyObject_GetAttrString(np_module, "asarray") orelse return null;
     defer c.Py_DecRef(np_asarray);
 
-    const args_tuple = c.Py_BuildValue("(N)", memview) orelse {
-        return null;
-    };
+    const args_tuple = c.Py_BuildValue("(O)", self_obj) orelse return null;
     defer c.Py_DecRef(args_tuple);
 
-    const array = c.PyObject_CallObject(np_asarray, args_tuple) orelse {
-        return null;
-    };
-
-    return array;
+    return c.PyObject_CallObject(np_asarray, args_tuple);
 }
 
 // ============================================================================
@@ -116,11 +131,7 @@ pub fn image_to_numpy(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?
     const self = python.safeCast(ImageObject, self_obj);
     python.ensureInitialized(self, "py_image", "Image not initialized") catch return null;
 
-    return self.py_image.?.dispatch(.{self_obj}, struct {
-        fn apply(img: anytype, s_obj: ?*c.PyObject) ?*c.PyObject {
-            return imageToNumpyHelper(s_obj, img);
-        }
-    }.apply);
+    return imageToNumpyHelper(self_obj);
 }
 
 // ============================================================================
@@ -145,7 +156,8 @@ fn imageFromNumpyHelper(
 
     const data_ptr: [*]u8 = @ptrCast(buffer.buf);
     const pixel_ptr: [*]T = @ptrCast(@alignCast(data_ptr));
-    const data_slice = pixel_ptr[0..@divExact(@as(usize, @intCast(buffer.len)), @sizeOf(T))];
+    const slice_len = (@as(usize, rows) - 1) * @as(usize, row_stride_pixels) + @as(usize, cols);
+    const data_slice = pixel_ptr[0..slice_len];
 
     const img = Image(T){
         .rows = rows,
@@ -224,11 +236,16 @@ pub fn image_from_numpy(_: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject)
     var buffer: c.Py_buffer = undefined;
     buffer = std.mem.zeroes(c.Py_buffer);
 
-    const flags: c_int = 0x001c; // PyBUF_ND | PyBUF_STRIDES | PyBUF_FORMAT
+    const flags: c_int = c.PyBUF_ND | c.PyBUF_STRIDES | c.PyBUF_FORMAT;
     if (c.PyObject_GetBuffer(array_obj, &buffer, flags) != 0) {
         return null;
     }
     defer c.PyBuffer_Release(&buffer);
+
+    if (buffer.readonly != 0) {
+        python.setValueError("Array must be writable", .{});
+        return null;
+    }
 
     if (buffer.format != null and (buffer.format[0] != 'B' or buffer.format[1] != 0)) {
         python.setTypeError("uint8 array", array_obj);
@@ -241,14 +258,15 @@ pub fn image_from_numpy(_: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject)
     }
 
     const shape: [*]c.Py_ssize_t = @ptrCast(buffer.shape);
-    const rows: u32 = @intCast(shape[0]);
-    const cols: u32 = @intCast(shape[1]);
-    const channels: u32 = @intCast(shape[2]);
+    const rows = python.validatePositive(u32, shape[0], "rows") catch return null;
+    const cols = python.validatePositive(u32, shape[1], "cols") catch return null;
+    const channels_signed = shape[2];
 
-    if (channels != 1 and channels != 3 and channels != 4) {
+    if (channels_signed != 1 and channels_signed != 3 and channels_signed != 4) {
         python.setValueError("Array must have 1, 3, or 4 channels", .{});
         return null;
     }
+    const channels: u32 = @intCast(channels_signed);
 
     const strides: [*]c.Py_ssize_t = @ptrCast(buffer.strides);
     const item_size = buffer.itemsize;
@@ -261,11 +279,15 @@ pub fn image_from_numpy(_: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject)
 
     const row_stride_bytes = strides[0];
     const pixel_size: c.Py_ssize_t = @intCast(channels);
-    if (@rem(row_stride_bytes, pixel_size) != 0) {
-        python.setValueError("Array row stride must be a multiple of pixel size.", .{});
+    if (row_stride_bytes < 0 or @rem(row_stride_bytes, pixel_size) != 0) {
+        python.setValueError("Array row stride must be a non-negative multiple of pixel size.", .{});
         return null;
     }
     const row_stride_pixels: u32 = @intCast(@divExact(row_stride_bytes, pixel_size));
+    if (row_stride_pixels < cols) {
+        python.setValueError("Array row stride must be at least cols * channels.", .{});
+        return null;
+    }
 
     const self = @as(?*ImageObject, @ptrCast(c.PyType_GenericAlloc(@ptrCast(getImageType()), 0))) orelse return null;
 

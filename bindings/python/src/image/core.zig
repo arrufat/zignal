@@ -371,15 +371,15 @@ pub fn image_view(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    const pimg_view = self.py_image.?.dispatch(.{params.rect}, struct {
-        fn apply(img: anytype, rect_obj: ?*c.PyObject) ?*PyImage {
-            if (rect_obj) |ro| {
-                const rect = python.parse(zignal.Rectangle(u32), ro) catch return null;
-                return PyImage.createFrom(allocator, img.view(rect), .borrowed);
-            } else {
-                const full_rect = zignal.Rectangle(u32).init(0, 0, img.cols, img.rows);
-                return PyImage.createFrom(allocator, img.view(full_rect), .borrowed);
-            }
+    const rect_opt: ?zignal.Rectangle(u32) = if (params.rect) |ro|
+        python.parse(zignal.Rectangle(u32), ro) catch return null
+    else
+        null;
+
+    const pimg_view = self.py_image.?.dispatch(.{rect_opt}, struct {
+        fn apply(img: anytype, r_opt: ?zignal.Rectangle(u32)) ?*PyImage {
+            const rect = r_opt orelse zignal.Rectangle(u32).init(0, 0, img.cols, img.rows);
+            return PyImage.createFrom(allocator, img.view(rect), .borrowed);
         }
     }.apply) orelse {
         python.setMemoryError("image view");

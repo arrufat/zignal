@@ -1473,7 +1473,8 @@ pub fn moveImageToPython(owned_img: anytype) ?*ImageObject {
 /// If `parent` is given, the new object holds a reference to it to keep it alive.
 pub fn wrapPyImage(pimg: *PyImage, parent: ?*c.PyObject) ?*c.PyObject {
     const new_obj = c.PyType_GenericAlloc(@ptrCast(&ImageType), 0) orelse {
-        // Note: we don't deinit pimg here as it might be borrowed
+        pimg.deinit(allocator);
+        allocator.destroy(pimg);
         return null;
     };
     const new_self = python.safeCast(ImageObject, new_obj);
@@ -1495,6 +1496,7 @@ pub var ImageType = python.buildTypeObject(.{
     .methods = @ptrCast(&image_methods),
     .getset = @ptrCast(&image_getset),
     .as_mapping = @ptrCast(&image_as_mapping),
+    .as_buffer = &numpy_interop.image_as_buffer,
     .new = image_new,
     .init = image_init,
     .dealloc = image_dealloc,

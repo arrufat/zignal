@@ -41,6 +41,23 @@ class TestTransforms:
         results = transform.project([(2, 2), (8, 8)])
         assert results is not None
 
+    def test_project_no_refcount_leak(self):
+        import sys
+
+        transform = zignal.SimilarityTransform([(0, 0), (10, 0)], [(5, 5), (15, 5)])
+        res = transform.project((5, 0))
+        # Capture refcount before assert so pytest assertion rewriting doesn't add a temp ref.
+        rc0 = sys.getrefcount(res[0])
+        rc1 = sys.getrefcount(res[1])
+        assert rc0 == 2
+        assert rc1 == 2
+
+        res_list = transform.project([(5, 0), (1, 2)])
+        lrc0 = sys.getrefcount(res_list[0][0])
+        lrc1 = sys.getrefcount(res_list[1][1])
+        assert lrc0 == 2
+        assert lrc1 == 2
+
     def test_similarity_transform_rank_deficient(self):
         with pytest.raises(ValueError, match="rank deficient"):
             zignal.SimilarityTransform([(0, 0), (0, 0)], [(1, 1), (1, 1)])

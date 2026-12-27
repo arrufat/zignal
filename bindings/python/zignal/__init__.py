@@ -1,13 +1,13 @@
 """zero-dependency image processing library."""
 
-import os
+import os as _os
 
 # Import the native extension placed by `zig build python` or `uv pip install .`
 try:
     from ._zignal import *  # noqa: F403
     from ._zignal import __version__  # noqa: F401
 except Exception as e:  # pragma: no cover - clearer error for missing build
-    pkg_dir = os.path.dirname(__file__)
+    pkg_dir = _os.path.dirname(__file__)
     raise ImportError(
         "Failed to import zignal native extension.\n"
         "Build it with: `zig build python` (dev) or install with `uv pip install .`.\n"

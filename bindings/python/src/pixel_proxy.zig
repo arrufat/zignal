@@ -55,7 +55,7 @@ fn PixelProxyBinding(comptime ColorType: type, comptime ProxyObjectType: type) t
         fn dealloc(self_obj: [*c]c.PyObject) callconv(.c) void {
             const self: *ProxyObjectType = @ptrCast(self_obj);
             if (self.parent) |parent| c.Py_DecRef(parent);
-            c.PyObject_Free(self);
+            python.typeOf(self_obj).*.tp_free.?(self_obj);
         }
 
         fn richcompare(self_obj: [*c]c.PyObject, other_obj: [*c]c.PyObject, op: c_int) callconv(.c) [*c]c.PyObject {

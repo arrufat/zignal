@@ -832,12 +832,7 @@ pub fn projectPoints2D(points_obj: ?*c.PyObject, point_ctx: anytype, comptime ap
     if (c.PyTuple_Check(points_obj) != 0 and c.PyTuple_Size(points_obj) == 2) {
         const point = parsePointTuple(f64, points_obj) catch return null;
         const result = @call(.auto, apply, .{ point_ctx, point.x(), point.y() });
-        const x_obj = create(result[0]) orelse return null;
-        const y_obj = create(result[1]) orelse {
-            c.Py_DecRef(x_obj);
-            return null;
-        };
-        return c.PyTuple_Pack(2, x_obj, y_obj);
+        return c.Py_BuildValue("(dd)", result[0], result[1]);
     }
 
     if (c.PySequence_Check(points_obj) != 0) {
@@ -848,17 +843,7 @@ pub fn projectPoints2D(points_obj: ?*c.PyObject, point_ctx: anytype, comptime ap
 
         for (points, 0..) |point, i| {
             const result = @call(.auto, apply, .{ point_ctx, point.x(), point.y() });
-            const x_obj = create(result[0]) orelse {
-                c.Py_DecRef(result_list);
-                return null;
-            };
-            const y_obj = create(result[1]) orelse {
-                c.Py_DecRef(x_obj);
-                c.Py_DecRef(result_list);
-                return null;
-            };
-            const tuple = c.PyTuple_Pack(2, x_obj, y_obj) orelse {
-                // PyTuple_Pack decrements references on failure.
+            const tuple = c.Py_BuildValue("(dd)", result[0], result[1]) orelse {
                 c.Py_DecRef(result_list);
                 return null;
             };
@@ -1079,11 +1064,15 @@ pub fn parseArgs(comptime T: type, args: ?*c.PyObject, kwds: ?*c.PyObject, out: 
                 format_len += 1;
             }
 
-            // Get the actual type (unwrap optional if needed)
-            const actual_type = if (@typeInfo(field.type) == .optional)
-                @typeInfo(field.type).optional.child
-            else
-                field.type;
+            // Get the actual type (unwrap optional only for pointer types whose null
+            // representation matches CPython's PyArg_ParseTupleAndKeywords output).
+            const actual_type = switch (@typeInfo(field.type)) {
+                .optional => |opt| if (@typeInfo(opt.child) == .pointer)
+                    opt.child
+                else
+                    @compileError("parseArgs does not support optional non-pointer field '" ++ field.name ++ "' (" ++ @typeName(field.type) ++ "); use ?*c.PyObject and parse explicitly"),
+                else => field.type,
+            };
 
             const type_chars = switch (@typeInfo(actual_type)) {
                 .float => "d",
@@ -1355,6 +1344,7 @@ pub const TypeObjectConfig = struct {
     as_number: ?*c.PyNumberMethods = null,
     as_sequence: ?*c.PySequenceMethods = null,
     as_mapping: ?*c.PyMappingMethods = null,
+    as_buffer: ?*c.PyBufferProcs = null,
     hash: ?*const anyopaque = null,
     call: ?*const anyopaque = null,
     flags: c_ulong = c.Py_TPFLAGS_DEFAULT,
@@ -1385,6 +1375,7 @@ pub fn buildTypeObject(comptime config: TypeObjectConfig) c.PyTypeObject {
         .tp_as_number = config.as_number,
         .tp_as_sequence = config.as_sequence,
         .tp_as_mapping = config.as_mapping,
+        .tp_as_buffer = config.as_buffer,
         .tp_hash = if (config.hash) |func| @ptrCast(@alignCast(func)) else null,
         .tp_call = if (config.call) |func| @ptrCast(@alignCast(func)) else null,
     };

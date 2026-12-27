@@ -23,6 +23,10 @@ fn convex_hull_init(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObje
         return -1;
     };
     hull.* = .empty;
+    if (self.hull) |old| {
+        old.deinit(python.allocator);
+        python.allocator.destroy(old);
+    }
     self.hull = hull;
 
     // Parse optional points argument

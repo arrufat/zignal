@@ -57,6 +57,15 @@ class TestFDMBinding:
 
             assert not src_img[0, 0] == org_img[0, 0]
 
+    def test_fdm_keeps_source_alive(self):
+        import gc
+
+        fdm = zignal.FeatureDistributionMatching()
+        fdm.set_target(zignal.Image(4, 4, (200, 200, 200)))
+        fdm.set_source(zignal.Image(4, 4, (50, 50, 50)))
+        gc.collect()
+        fdm.update()
+
 
 class TestFDMErrors:
     def test_fdm_none_arguments(self):

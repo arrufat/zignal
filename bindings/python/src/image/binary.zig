@@ -98,11 +98,12 @@ pub fn image_threshold_otsu(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv
     }
     defer if (handle.owned) |*owned| owned.deinit(allocator);
 
-    const out = Image(u8).initLike(allocator, handle.view.*) catch {
+    var out = Image(u8).initLike(allocator, handle.view.*) catch {
         python.setMemoryError("threshold operation");
         return null;
     };
     const threshold = handle.view.thresholdOtsu(allocator, out) catch {
+        out.deinit(allocator);
         python.setMemoryError("threshold operation");
         return null;
     };
@@ -170,11 +171,12 @@ pub fn image_threshold_adaptive_mean(self_obj: ?*c.PyObject, args: ?*c.PyObject,
     }
     defer if (handle.owned) |*owned| owned.deinit(allocator);
 
-    const out = Image(u8).initLike(allocator, handle.view.*) catch {
+    var out = Image(u8).initLike(allocator, handle.view.*) catch {
         python.setMemoryError("adaptive threshold operation");
         return null;
     };
     handle.view.thresholdAdaptiveMean(allocator, out, radius, @floatCast(c_value)) catch |err| {
+        out.deinit(allocator);
         switch (err) {
             error.InvalidRadius => python.setValueError("radius must be > 0", .{}),
             else => python.setMemoryError("threshold operation"),
@@ -211,7 +213,7 @@ fn morphologyCommon(
 
     const kernel = kernel_bundle.kernel;
 
-    const out = Image(u8).initLike(allocator, handle.view.*) catch {
+    var out = Image(u8).initLike(allocator, handle.view.*) catch {
         python.setMemoryError("morphological operation");
         return null;
     };
@@ -223,6 +225,7 @@ fn morphologyCommon(
     };
 
     result catch {
+        out.deinit(allocator);
         python.setMemoryError("morphological operation");
         return null;
     };
