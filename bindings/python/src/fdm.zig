@@ -83,6 +83,12 @@ fn extractRgbImage(obj: ?*c.PyObject) ?zignal.Image(Rgb) {
     };
 }
 
+fn setSourceRef(self: *FeatureDistributionMatchingObject, source_obj: *c.PyObject) void {
+    c.Py_IncRef(source_obj);
+    if (self.source_ref) |old_ref| c.Py_DecRef(old_ref);
+    self.source_ref = source_obj;
+}
+
 fn fdm_set_target(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
     const fdm = python.unwrap(FeatureDistributionMatchingObject, "fdm", self_obj, "FeatureDistributionMatching") orelse return null;
 
@@ -93,7 +99,7 @@ fn fdm_set_target(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
     const target_rgb = extractRgbImage(params.image) orelse return null;
-    python.withoutGil(FeatureDistributionMatching(Rgb).setTarget, .{ fdm, target_rgb }) catch |err| {
+    fdm.setTarget(target_rgb) catch |err| {
         switch (err) {
             error.OutOfMemory => python.setMemoryError("target image"),
             error.NotConverged => python.setRuntimeError("FDM failed: {t}", .{err}),
@@ -130,17 +136,14 @@ fn fdm_set_source(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
     const src_rgb = extractRgbImage(params.image) orelse return null;
-    python.withoutGil(FeatureDistributionMatching(Rgb).setSource, .{ fdm, src_rgb }) catch |err| {
+    fdm.setSource(src_rgb) catch |err| {
         switch (err) {
             error.OutOfMemory => python.setMemoryError("source image"),
         }
         return null;
     };
 
-    const self = python.safeCast(FeatureDistributionMatchingObject, self_obj);
-    c.Py_IncRef(params.image.?);
-    if (self.source_ref) |old_ref| c.Py_DecRef(old_ref);
-    self.source_ref = params.image;
+    setSourceRef(python.safeCast(FeatureDistributionMatchingObject, self_obj), params.image.?);
 
     return python.none();
 }
@@ -177,8 +180,26 @@ fn fdm_match(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
     const src_rgb2 = extractRgbImage(params.source) orelse return null;
     const dst_rgb2 = extractRgbImage(params.target) orelse return null;
 
-    // Call match
-    python.withoutGil(FeatureDistributionMatching(Rgb).match, .{ fdm, src_rgb2, dst_rgb2 }) catch |err| {
+    // Run the three steps directly so source_ref stays in sync with fdm.source_image
+    // if update() fails after setSource() has stored the new source.
+    fdm.setTarget(dst_rgb2) catch |err| {
+        switch (err) {
+            error.OutOfMemory => c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory during match"),
+            else => c.PyErr_SetString(c.PyExc_RuntimeError, "Failed to match images"),
+        }
+        return null;
+    };
+
+    fdm.setSource(src_rgb2) catch |err| {
+        switch (err) {
+            error.OutOfMemory => c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory during match"),
+        }
+        return null;
+    };
+
+    setSourceRef(python.safeCast(FeatureDistributionMatchingObject, self_obj), params.source.?);
+
+    fdm.update() catch |err| {
         switch (err) {
             error.OutOfMemory => c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory during match"),
             error.NoTargetSet => c.PyErr_SetString(c.PyExc_RuntimeError, "No target image set"),
@@ -187,11 +208,6 @@ fn fdm_match(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
         }
         return null;
     };
-
-    const self = python.safeCast(FeatureDistributionMatchingObject, self_obj);
-    c.Py_IncRef(params.source.?);
-    if (self.source_ref) |old_ref| c.Py_DecRef(old_ref);
-    self.source_ref = params.source;
 
     return python.none();
 }
@@ -227,7 +243,7 @@ fn fdm_update(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObj
     const fdm = python.unwrap(FeatureDistributionMatchingObject, "fdm", self_obj, "FeatureDistributionMatching") orelse return null;
 
     // Apply the transformation
-    python.withoutGil(FeatureDistributionMatching(Rgb).update, .{fdm}) catch |err| {
+    fdm.update() catch |err| {
         switch (err) {
             error.OutOfMemory => c.PyErr_SetString(c.PyExc_MemoryError, "Out of memory during update"),
             error.NoTargetSet => c.PyErr_SetString(c.PyExc_RuntimeError, "No target image set. Call set_target() or match() first"),
