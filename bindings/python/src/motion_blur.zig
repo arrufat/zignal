@@ -1,6 +1,7 @@
 //! Python MotionBlur type: linear, zoom, and spin blur configurations.
 
 const std = @import("std");
+const zignal = @import("zignal");
 
 const python = @import("python.zig");
 const c = python.c;
@@ -128,90 +129,42 @@ fn motion_blur_linear(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyOb
     return @ptrCast(self);
 }
 
-fn motion_blur_radial_zoom(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = type_obj;
-
+fn createRadialBlur(comptime variant: MotionBlurVariant, args: ?*c.PyObject, kwds: ?*c.PyObject) ?*c.PyObject {
     const Params = struct {
-        center: ?*c.PyObject = null, // Optional with default
-        strength: f64 = 0.5, // Optional with default
+        center: ?*c.PyObject = null,
+        strength: f64 = 0.5,
     };
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
-    const center_tuple = params.center;
-    const strength = params.strength;
 
     var center_x: f64 = 0.5;
     var center_y: f64 = 0.5;
-
-    // Parse center tuple if provided
-    if (center_tuple != null) {
-        if (c.PyArg_ParseTuple(center_tuple, "dd", &center_x, &center_y) == 0) {
-            python.setTypeError("tuple of two floats", center_tuple);
-            return null;
-        }
-
-        _ = python.validateRange(f64, center_x, 0.0, 1.0, "center[0]") catch return null;
-        _ = python.validateRange(f64, center_y, 0.0, 1.0, "center[1]") catch return null;
+    if (params.center) |center_obj| {
+        const pt = python.parse(zignal.Point(2, f64), center_obj) catch return null;
+        center_x = python.validateRange(f64, pt.x(), 0.0, 1.0, "center[0]") catch return null;
+        center_y = python.validateRange(f64, pt.y(), 0.0, 1.0, "center[1]") catch return null;
     }
 
-    const strength_val = python.validateRange(f64, strength, 0.0, 1.0, "strength") catch return null;
+    const strength_val = python.validateRange(f64, params.strength, 0.0, 1.0, "strength") catch return null;
 
-    // Create new instance
     const self: ?*MotionBlurObject = @ptrCast(c.PyType_GenericAlloc(&MotionBlurType, 0));
     if (self) |obj| {
-        obj.blur_type = .radial_zoom;
+        obj.blur_type = variant;
         obj.center_x = center_x;
         obj.center_y = center_y;
         obj.strength = strength_val;
-        // Linear fields keep their defaults
         obj.angle = 0.0;
         obj.distance = 0;
     }
-
     return @ptrCast(self);
 }
 
-fn motion_blur_radial_spin(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = type_obj;
+fn motion_blur_radial_zoom(_: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    return createRadialBlur(.radial_zoom, args, kwds);
+}
 
-    const Params = struct {
-        center: ?*c.PyObject = null, // Optional with default
-        strength: f64 = 0.5, // Optional with default
-    };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
-    const center_tuple = params.center;
-    const strength = params.strength;
-
-    var center_x: f64 = 0.5;
-    var center_y: f64 = 0.5;
-
-    // Parse center tuple if provided
-    if (center_tuple != null) {
-        if (c.PyArg_ParseTuple(center_tuple, "dd", &center_x, &center_y) == 0) {
-            python.setTypeError("tuple of two floats", center_tuple);
-            return null;
-        }
-
-        _ = python.validateRange(f64, center_x, 0.0, 1.0, "center[0]") catch return null;
-        _ = python.validateRange(f64, center_y, 0.0, 1.0, "center[1]") catch return null;
-    }
-
-    const strength_val = python.validateRange(f64, strength, 0.0, 1.0, "strength") catch return null;
-
-    // Create new instance
-    const self: ?*MotionBlurObject = @ptrCast(c.PyType_GenericAlloc(&MotionBlurType, 0));
-    if (self) |obj| {
-        obj.blur_type = .radial_spin;
-        obj.center_x = center_x;
-        obj.center_y = center_y;
-        obj.strength = strength_val;
-        // Linear fields keep their defaults
-        obj.angle = 0.0;
-        obj.distance = 0;
-    }
-
-    return @ptrCast(self);
+fn motion_blur_radial_spin(_: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    return createRadialBlur(.radial_spin, args, kwds);
 }
 
 // ============================================================================
@@ -220,12 +173,7 @@ fn motion_blur_radial_spin(type_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c
 fn get_type(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
     _ = closure;
     const self = python.safeCast(MotionBlurObject, self_obj);
-    const type_str = switch (self.blur_type) {
-        .linear => "linear",
-        .radial_zoom => "radial_zoom",
-        .radial_spin => "radial_spin",
-    };
-    return python.create(type_str);
+    return python.create(@tagName(self.blur_type));
 }
 
 // Predicates for optional properties

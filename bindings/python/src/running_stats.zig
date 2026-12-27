@@ -246,7 +246,7 @@ pub const running_stats_methods_metadata = [_]python.MethodWithMetadata{
     .{
         .name = "clear",
         .meth = @ptrCast(&running_stats_clear),
-        .flags = c.METH_VARARGS,
+        .flags = c.METH_NOARGS,
         .doc = running_stats_clear_doc,
         .params = "self",
         .returns = "None",
@@ -271,120 +271,75 @@ pub const running_stats_methods_metadata = [_]python.MethodWithMetadata{
 
 var running_stats_methods = python.toPyMethodDefArray(&running_stats_methods_metadata);
 
-fn running_stats_count_getter(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const stats_ptr = python.unwrap(RunningStatsObject, "stats_ptr", self_obj, "RunningStats") orelse return null;
-    return python.create(stats_ptr.currentN());
-}
-
-fn running_stats_sum_getter(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const stats_ptr = python.unwrap(RunningStatsObject, "stats_ptr", self_obj, "RunningStats") orelse return null;
-    return python.create(stats_ptr.getSum());
-}
-
-fn running_stats_mean_getter(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const stats_ptr = python.unwrap(RunningStatsObject, "stats_ptr", self_obj, "RunningStats") orelse return null;
-    return python.create(stats_ptr.mean());
-}
-
-fn running_stats_variance_getter(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const stats_ptr = python.unwrap(RunningStatsObject, "stats_ptr", self_obj, "RunningStats") orelse return null;
-    return python.create(stats_ptr.variance());
-}
-
-fn running_stats_stddev_getter(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const stats_ptr = python.unwrap(RunningStatsObject, "stats_ptr", self_obj, "RunningStats") orelse return null;
-    return python.create(stats_ptr.stdDev());
-}
-
-fn running_stats_skewness_getter(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const stats_ptr = python.unwrap(RunningStatsObject, "stats_ptr", self_obj, "RunningStats") orelse return null;
-    return python.create(stats_ptr.skewness());
-}
-
-fn running_stats_kurtosis_getter(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const stats_ptr = python.unwrap(RunningStatsObject, "stats_ptr", self_obj, "RunningStats") orelse return null;
-    return python.create(stats_ptr.exKurtosis());
-}
-
-fn running_stats_min_getter(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const stats_ptr = python.unwrap(RunningStatsObject, "stats_ptr", self_obj, "RunningStats") orelse return null;
-    return python.create(stats_ptr.min());
-}
-
-fn running_stats_max_getter(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const stats_ptr = python.unwrap(RunningStatsObject, "stats_ptr", self_obj, "RunningStats") orelse return null;
-    return python.create(stats_ptr.max());
+fn statsGetter(comptime method: []const u8) fn (?*c.PyObject, ?*anyopaque) callconv(.c) ?*c.PyObject {
+    return struct {
+        fn get(self_obj: ?*c.PyObject, _: ?*anyopaque) callconv(.c) ?*c.PyObject {
+            const stats_ptr = python.unwrap(RunningStatsObject, "stats_ptr", self_obj, "RunningStats") orelse return null;
+            return python.create(@call(.auto, @field(RunningStats, method), .{stats_ptr.*}));
+        }
+    }.get;
 }
 
 pub const running_stats_properties_metadata = [_]python.PropertyWithMetadata{
     .{
         .name = "count",
-        .get = running_stats_count_getter,
+        .get = statsGetter("currentN"),
         .set = null,
         .doc = "Number of samples seen so far.",
         .type = "int",
     },
     .{
         .name = "sum",
-        .get = running_stats_sum_getter,
+        .get = statsGetter("getSum"),
         .set = null,
         .doc = "Sum of all sample values.",
         .type = "float",
     },
     .{
         .name = "mean",
-        .get = running_stats_mean_getter,
+        .get = statsGetter("mean"),
         .set = null,
         .doc = "Sample mean.",
         .type = "float",
     },
     .{
         .name = "variance",
-        .get = running_stats_variance_getter,
+        .get = statsGetter("variance"),
         .set = null,
         .doc = "Unbiased sample variance.",
         .type = "float",
     },
     .{
         .name = "std_dev",
-        .get = running_stats_stddev_getter,
+        .get = statsGetter("stdDev"),
         .set = null,
         .doc = "Sample standard deviation.",
         .type = "float",
     },
     .{
         .name = "skewness",
-        .get = running_stats_skewness_getter,
+        .get = statsGetter("skewness"),
         .set = null,
         .doc = "Sample skewness (0 if fewer than 3 samples).",
         .type = "float",
     },
     .{
         .name = "ex_kurtosis",
-        .get = running_stats_kurtosis_getter,
+        .get = statsGetter("exKurtosis"),
         .set = null,
         .doc = "Excess kurtosis (0 if fewer than 4 samples).",
         .type = "float",
     },
     .{
         .name = "min",
-        .get = running_stats_min_getter,
+        .get = statsGetter("min"),
         .set = null,
         .doc = "Minimum observed value (0 if no samples).",
         .type = "float",
     },
     .{
         .name = "max",
-        .get = running_stats_max_getter,
+        .get = statsGetter("max"),
         .set = null,
         .doc = "Maximum observed value (0 if no samples).",
         .type = "float",

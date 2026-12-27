@@ -104,53 +104,9 @@ pub fn ColorBinding(comptime ZigColorType: type) type {
                 fn setter(self_obj: [*c]c.PyObject, value_obj: [*c]c.PyObject, closure: ?*anyopaque) callconv(.c) c_int {
                     _ = closure;
                     const self: *ObjectType = @ptrCast(self_obj);
-
-                    // Get field info
                     const field = fields[field_index];
-                    const field_name = field.name;
+                    const new_value = convertArgument(field.type, value_obj, field.name) catch return -1;
 
-                    // Convert Python value using idiomatic error union
-                    const new_value = python.parse(field.type, value_obj) catch |err| {
-                        switch (err) {
-                            python.ConversionError.not_integer => {
-                                c.PyErr_SetString(c.PyExc_TypeError, "Expected integer value");
-                                return -1;
-                            },
-                            python.ConversionError.not_float => {
-                                c.PyErr_SetString(c.PyExc_TypeError, "Expected float value");
-                                return -1;
-                            },
-                            python.ConversionError.integer_out_of_range => {
-                                // Generate helpful range message without the attempted value
-                                if (@typeInfo(field.type) == .int) {
-                                    const min_val = std.math.minInt(field.type);
-                                    const max_val = std.math.maxInt(field.type);
-
-                                    var buffer: [256]u8 = undefined;
-                                    const msg = std.mem.printSentinel(&buffer, "Value is out of range for {s} (valid range: {} to {})", .{ @typeName(field.type), min_val, max_val }, 0) catch "Value out of range";
-
-                                    c.PyErr_SetString(c.PyExc_ValueError, msg.ptr);
-                                    return -1;
-                                } else {
-                                    c.PyErr_SetString(c.PyExc_ValueError, "Value out of range");
-                                    return -1;
-                                }
-                            },
-                            else => {
-                                c.PyErr_SetString(c.PyExc_TypeError, "Unsupported value type");
-                                return -1;
-                            },
-                        }
-                    };
-
-                    // Validate using the color registry
-                    if (!validateColorComponent(ZigColorType, field_name, new_value)) {
-                        const error_msg = getValidationErrorMessage(ZigColorType);
-                        c.PyErr_SetString(c.PyExc_ValueError, error_msg.ptr);
-                        return -1;
-                    }
-
-                    // Set the field value
                     switch (field_index) {
                         0 => self.field0 = new_value,
                         1 => if (fields.len > 1) {
@@ -165,28 +121,12 @@ pub fn ColorBinding(comptime ZigColorType: type) type {
                         else => unreachable,
                     }
 
-                    return 0; // Success
+                    return 0;
                 }
             }.setter;
         }
 
-        fn countMethods() usize {
-            var count: usize = 3; // format, to, sentinel
-            if (@hasDecl(ZigColorType, "blend")) count += 1;
-            if (@hasDecl(ZigColorType, "composite")) count += 1;
-            if (@hasDecl(ZigColorType, "invert")) count += 1;
-            if (@hasDecl(ZigColorType, "luma")) count += 1;
-            if (@hasDecl(ZigColorType, "apcaContrast")) count += 1;
-            if (@hasDecl(ZigColorType, "wcagContrast")) count += 1;
-            if (@hasDecl(ZigColorType, "hex")) count += 1;
-            if (@hasDecl(ZigColorType, "initHex")) count += 1;
-            if (@hasDecl(ZigColorType, "withAlpha")) count += 1;
-            return count;
-        }
-
-        /// Generates the methods array: `__format__`, `blend`, `composite`, `to`, `invert`, `luma`, `apca_contrast`, `wcag_contrast`, `hex`,
-        /// `from_hex`, and `with_alpha`.
-        pub fn generateMethods() [countMethods()]c.PyMethodDef {
+        const method_defs = blk: {
             const format_method = [_]c.PyMethodDef{
                 .{
                     .ml_name = "__format__",
@@ -359,7 +299,13 @@ pub fn ColorBinding(comptime ZigColorType: type) type {
                 .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
             };
 
-            return format_method ++ blend_method ++ composite_method ++ to_method ++ invert_method ++ luma_method ++ apca_contrast_method ++ wcag_contrast_method ++ hex_method ++ from_hex_method ++ with_alpha_method ++ sentinel;
+            break :blk format_method ++ blend_method ++ composite_method ++ to_method ++ invert_method ++ luma_method ++ apca_contrast_method ++ wcag_contrast_method ++ hex_method ++ from_hex_method ++ with_alpha_method ++ sentinel;
+        };
+
+        /// Generates the methods array: `__format__`, `blend`, `composite`, `to`, `invert`, `luma`, `apca_contrast`, `wcag_contrast`, `hex`,
+        /// `from_hex`, and `with_alpha`.
+        pub fn generateMethods() [method_defs.len]c.PyMethodDef {
+            return method_defs;
         }
 
         /// `invert` method.
@@ -516,12 +462,8 @@ pub fn ColorBinding(comptime ZigColorType: type) type {
 
         /// Maps a Python color class object to its ColorSpace.
         fn colorSpaceFromPyType(type_obj: *c.PyTypeObject) ?zignal.ColorSpace {
-            const type_name_str = std.mem.span(type_obj.tp_name);
             inline for (color_types) |ColorType| {
-                const type_name = comptime zignal.meta.getGenericBaseName(ColorType);
-                const full_name = comptime "zignal." ++ type_name;
-
-                if (std.mem.eql(u8, type_name_str, full_name)) {
+                if (type_obj == color.typeObject(ColorType)) {
                     return ColorType.space;
                 }
             }
@@ -561,7 +503,7 @@ pub fn ColorBinding(comptime ZigColorType: type) type {
         }
 
         /// Converts a Python object to a Zig color.
-        fn objectToZigColor(obj: *ObjectType) ZigColorType {
+        pub fn objectToZigColor(obj: *ObjectType) ZigColorType {
             if (comptime is_packed) {
                 // For packed structs, create a temporary unpacked representation
                 // then use @bitCast to convert to packed layout
@@ -648,9 +590,9 @@ pub fn ColorBinding(comptime ZigColorType: type) type {
         }
 
         /// Converts a Python object to a field's type, validating the component range.
-        fn convertArgument(comptime T: type, py_obj: ?*c.PyObject, field_name: []const u8) !T {
+        fn convertArgument(comptime T: type, py_obj: ?*c.PyObject, comptime field_name: []const u8) !T {
             const validator = struct {
-                fn validate(field_name_inner: []const u8, value: anytype) bool {
+                fn validate(comptime field_name_inner: []const u8, value: anytype) bool {
                     return validateColorComponent(ZigColorType, field_name_inner, value);
                 }
             }.validate;
@@ -663,7 +605,6 @@ pub fn ColorBinding(comptime ZigColorType: type) type {
         pub fn init(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) c_int {
             _ = kwds;
 
-            // Handle null pointers using Zig's type system
             const self: *ObjectType = @ptrCast(self_obj orelse {
                 c.PyErr_SetString(c.PyExc_SystemError, "self object is null");
                 return -1;
@@ -674,95 +615,34 @@ pub fn ColorBinding(comptime ZigColorType: type) type {
                 return -1;
             };
 
-            // Parse arguments based on field count
-            switch (fields.len) {
-                1 => {
-                    // Parse as Python object for consistent type safety
-                    var py_arg0: ?*c.PyObject = null;
-                    if (c.PyArg_ParseTuple(args_tuple, "O", &py_arg0) == 0) {
-                        return -1;
-                    }
+            const argc = c.PyTuple_Size(args_tuple);
+            if (argc != fields.len) {
+                _ = c.PyErr_Format(
+                    c.PyExc_TypeError,
+                    "%s() takes exactly %d positional argument(s) (%zd given)",
+                    name.ptr,
+                    @as(c_int, fields.len),
+                    argc,
+                );
+                return -1;
+            }
 
-                    // Convert using helper function with integrated validation
-                    const arg0 = convertArgument(fields[0].type, py_arg0, fields[0].name) catch {
-                        return -1;
-                    };
-
-                    self.field0 = arg0;
-                },
-                2 => {
-                    // Parse as Python objects for consistent type safety
-                    var py_arg0: ?*c.PyObject = null;
-                    var py_arg1: ?*c.PyObject = null;
-                    if (c.PyArg_ParseTuple(args_tuple, "OO", &py_arg0, &py_arg1) == 0) {
-                        return -1;
-                    }
-
-                    // Convert using helper function with integrated validation
-                    const arg0 = convertArgument(fields[0].type, py_arg0, fields[0].name) catch {
-                        return -1;
-                    };
-                    const arg1 = convertArgument(fields[1].type, py_arg1, fields[1].name) catch {
-                        return -1;
-                    };
-
-                    self.field0 = arg0;
-                    self.field1 = arg1;
-                },
-                3 => {
-                    // Parse as Python objects for consistent type safety
-                    var py_arg0: ?*c.PyObject = null;
-                    var py_arg1: ?*c.PyObject = null;
-                    var py_arg2: ?*c.PyObject = null;
-                    if (c.PyArg_ParseTuple(args_tuple, "OOO", &py_arg0, &py_arg1, &py_arg2) == 0) {
-                        return -1;
-                    }
-
-                    // Convert using helper function with integrated validation
-                    const arg0 = convertArgument(fields[0].type, py_arg0, fields[0].name) catch {
-                        return -1;
-                    };
-                    const arg1 = convertArgument(fields[1].type, py_arg1, fields[1].name) catch {
-                        return -1;
-                    };
-                    const arg2 = convertArgument(fields[2].type, py_arg2, fields[2].name) catch {
-                        return -1;
-                    };
-
-                    self.field0 = arg0;
-                    self.field1 = arg1;
-                    self.field2 = arg2;
-                },
-                4 => {
-                    // Parse as Python objects for consistent type safety
-                    var py_arg0: ?*c.PyObject = null;
-                    var py_arg1: ?*c.PyObject = null;
-                    var py_arg2: ?*c.PyObject = null;
-                    var py_arg3: ?*c.PyObject = null;
-                    if (c.PyArg_ParseTuple(args_tuple, "OOOO", &py_arg0, &py_arg1, &py_arg2, &py_arg3) == 0) {
-                        return -1;
-                    }
-
-                    // Convert using helper function with integrated validation
-                    const arg0 = convertArgument(fields[0].type, py_arg0, fields[0].name) catch {
-                        return -1;
-                    };
-                    const arg1 = convertArgument(fields[1].type, py_arg1, fields[1].name) catch {
-                        return -1;
-                    };
-                    const arg2 = convertArgument(fields[2].type, py_arg2, fields[2].name) catch {
-                        return -1;
-                    };
-                    const arg3 = convertArgument(fields[3].type, py_arg3, fields[3].name) catch {
-                        return -1;
-                    };
-
-                    self.field0 = arg0;
-                    self.field1 = arg1;
-                    self.field2 = arg2;
-                    self.field3 = arg3;
-                },
-                else => unreachable,
+            inline for (fields, 0..) |field, i| {
+                const py_arg = c.PyTuple_GetItem(args_tuple, @intCast(i));
+                const arg_val = convertArgument(field.type, py_arg, field.name) catch return -1;
+                switch (i) {
+                    0 => self.field0 = arg_val,
+                    1 => if (fields.len > 1) {
+                        self.field1 = arg_val;
+                    } else unreachable,
+                    2 => if (fields.len > 2) {
+                        self.field2 = arg_val;
+                    } else unreachable,
+                    3 => if (fields.len > 3) {
+                        self.field3 = arg_val;
+                    } else unreachable,
+                    else => unreachable,
+                }
             }
 
             return 0;
@@ -788,113 +668,75 @@ pub fn ColorBinding(comptime ZigColorType: type) type {
             return @ptrCast(self);
         }
 
+        fn formatReprInto(self: *ObjectType, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            try writer.print("{s}(", .{name});
+            inline for (fields, 0..) |field, i| {
+                if (i > 0) try writer.writeAll(", ");
+                const value = switch (i) {
+                    0 => self.field0,
+                    1 => self.field1,
+                    2 => self.field2,
+                    3 => self.field3,
+                    else => unreachable,
+                };
+                try writer.print("{s}=", .{field.name});
+                switch (field.type) {
+                    u8, f64 => try writer.print("{d}", .{value}),
+                    else => try writer.print("{any}", .{value}),
+                }
+            }
+            try writer.writeByte(')');
+        }
+
         pub fn repr(self_obj: [*c]c.PyObject) callconv(.c) [*c]c.PyObject {
             const self: *ObjectType = @ptrCast(self_obj);
-
             var buffer: [128]u8 = undefined;
-            const formatted = switch (fields.len) {
-                1 => std.mem.printSentinel(&buffer, "{s}({s}={})", .{ name, fields[0].name, self.field0 }, 0) catch return null,
-                2 => std.mem.printSentinel(&buffer, "{s}({s}={}, {s}={})", .{ name, fields[0].name, self.field0, fields[1].name, self.field1 }, 0) catch return null,
-                3 => std.mem.printSentinel(&buffer, "{s}({s}={}, {s}={}, {s}={})", .{ name, fields[0].name, self.field0, fields[1].name, self.field1, fields[2].name, self.field2 }, 0) catch return null,
-                4 => std.mem.printSentinel(&buffer, "{s}({s}={}, {s}={}, {s}={}, {s}={})", .{ name, fields[0].name, self.field0, fields[1].name, self.field1, fields[2].name, self.field2, fields[3].name, self.field3 }, 0) catch return null,
-                else => unreachable,
-            };
-
-            return @ptrCast(python.create(formatted));
+            var writer: std.Io.Writer = .fixed(&buffer);
+            formatReprInto(self, &writer) catch return null;
+            return @ptrCast(python.create(writer.buffered()));
         }
 
         /// Rich comparison implementing `==` and `!=`.
         /// Colors are compared by their RGBA representation, for visual equivalence.
         pub fn richcompare(self_obj: [*c]c.PyObject, other_obj: [*c]c.PyObject, op: c_int) callconv(.c) [*c]c.PyObject {
-            // Only handle == (Py_EQ=2) and != (Py_NE=3); defer other comparisons
             if (op != c.Py_EQ and op != c.Py_NE) {
                 return python.notImplemented();
             }
 
-            // Convert self to RGBA
-            const self_rgba = color_utils.parseColor(Rgba, self_obj) catch return python.notImplemented();
-
-            // Convert other to RGBA
+            const self_rgba = zignal.convertColor(Rgba, objectToZigColor(@ptrCast(@alignCast(self_obj))));
             const other_rgba = color_utils.parseColor(Rgba, other_obj) catch return python.notImplemented();
 
             const equal = self_rgba == other_rgba;
-
-            const result = if (op == c.Py_EQ) equal else !equal;
-            return python.create(result);
+            return python.create(if (op == c.Py_EQ) equal else !equal);
         }
 
         /// `__format__` method.
         pub fn formatMethod(self_obj: [*c]c.PyObject, args: ?*c.PyObject) callconv(.c) [*c]c.PyObject {
             const self: *ObjectType = @ptrCast(self_obj);
 
-            // Parse format_spec argument
             var format_spec: [*c]const u8 = undefined;
-            const format = std.fmt.comptimePrint("s", .{});
-            if (args == null or c.PyArg_ParseTuple(args.?, format.ptr, &format_spec) == 0) {
+            if (args == null or c.PyArg_ParseTuple(args.?, "s", &format_spec) == 0) {
                 return null;
             }
 
-            // Convert C string to Zig slice
             const format_str = std.mem.span(format_spec);
             if (std.mem.eql(u8, format_str, "sgr")) {
                 const zig_color = objectToZigColor(self);
                 const rgb = zig_color.to(.rgb).as(u8);
                 const fg: u8 = if (rgb.as(f32).to(.oklab).l < 0.5) 255 else 0;
 
-                // Build SGR formatted string with Python-style repr
                 var buffer: [512]u8 = undefined;
-                var offset: usize = 0;
-
-                // Start with SGR escape codes and type name
-                const header = std.mem.print(
-                    buffer[offset..],
-                    "\x1b[1m\x1b[38;2;{d};{d};{d}m\x1b[48;2;{d};{d};{d}m{s}(",
-                    .{ fg, fg, fg, rgb.r, rgb.g, rgb.b, name },
+                var writer: std.Io.Writer = .fixed(&buffer);
+                writer.print(
+                    "\x1b[1m\x1b[38;2;{d};{d};{d}m\x1b[48;2;{d};{d};{d}m",
+                    .{ fg, fg, fg, rgb.r, rgb.g, rgb.b },
                 ) catch return null;
-                offset += header.len;
-
-                // Print each field in Python style (field=value)
-                inline for (fields, 0..) |field, i| {
-                    const field_name = std.mem.print(
-                        buffer[offset..],
-                        "{s}=",
-                        .{field.name},
-                    ) catch return null;
-                    offset += field_name.len;
-
-                    // Format the field value appropriately
-                    const value = switch (i) {
-                        0 => self.field0,
-                        1 => self.field1,
-                        2 => self.field2,
-                        3 => self.field3,
-                        else => unreachable,
-                    };
-
-                    const field_value = switch (field.type) {
-                        u8 => std.mem.print(buffer[offset..], "{d}", .{value}) catch return null,
-                        f64 => std.mem.print(buffer[offset..], "{d}", .{value}) catch return null,
-                        else => std.mem.print(buffer[offset..], "{any}", .{value}) catch return null,
-                    };
-                    offset += field_value.len;
-
-                    if (i < fields.len - 1) {
-                        const sep = std.mem.print(buffer[offset..], ", ", .{}) catch return null;
-                        offset += sep.len;
-                    }
-                }
-
-                // Close parenthesis and reset SGR codes
-                const footer = std.mem.print(buffer[offset..], ")\x1b[0m", .{}) catch return null;
-                offset += footer.len;
-
-                const formatted = buffer[0..offset];
-                return python.create(formatted);
+                formatReprInto(self, &writer) catch return null;
+                writer.writeAll("\x1b[0m") catch return null;
+                return python.create(writer.buffered());
             } else if (format_str.len == 0) {
-                // Empty format spec - use repr
                 return repr(self_obj);
             } else {
-                // Unknown format spec
                 _ = c.PyErr_Format(c.PyExc_ValueError, "Unknown format code '%s' for object of type '%s'", format_spec, name.ptr);
                 return null;
             }

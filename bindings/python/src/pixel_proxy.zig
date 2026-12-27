@@ -1,46 +1,52 @@
 //! Rgb and Rgba pixel proxy types: color-like views of a single Image pixel.
 
-const std = @import("std");
-
 const zignal = @import("zignal");
 
 const color = @import("color.zig");
 const color_registry = @import("color_registry.zig");
 const color_utils = @import("color_utils.zig");
+const enum_utils = @import("enum_utils.zig");
 const ImageObject = @import("image.zig").ImageObject;
+const PyImage = @import("PyImage.zig");
 const python = @import("python.zig");
 const c = python.c;
 
 const Rgb = zignal.Rgb(u8);
 const Rgba = zignal.Rgba(u8);
 
-// Proxy object layouts
-const RgbPixelProxy = extern struct {
+const PixelProxyObject = extern struct {
     ob_base: c.PyObject,
     parent: ?*c.PyObject,
     row: c.Py_ssize_t,
     col: c.Py_ssize_t,
 };
 
-const RgbaPixelProxy = extern struct {
-    ob_base: c.PyObject,
-    parent: ?*c.PyObject,
-    row: c.Py_ssize_t,
-    col: c.Py_ssize_t,
-};
+fn unwrapParentImage(self_obj: ?*c.PyObject) ?*PyImage {
+    const proxy: *PixelProxyObject = @ptrCast(@alignCast(self_obj.?));
+    const parent_obj = proxy.parent orelse {
+        c.PyErr_SetString(c.PyExc_RuntimeError, "Invalid pixel proxy");
+        return null;
+    };
+    const parent: *ImageObject = @ptrCast(@alignCast(parent_obj));
+    return parent.py_image orelse {
+        c.PyErr_SetString(c.PyExc_RuntimeError, "Invalid pixel proxy");
+        return null;
+    };
+}
 
-fn PixelProxyBinding(comptime ColorType: type, comptime ProxyObjectType: type) type {
+fn PixelProxyBinding(comptime ColorType: type) type {
     const fields = zignal.meta.structFields(ColorType);
 
     return struct {
         const Self = @This();
 
-        fn parentFromObj(self_obj: ?*c.PyObject) ?*ImageObject {
-            const self: *ProxyObjectType = @ptrCast(self_obj.?);
-            return if (self.parent) |p| @ptrCast(p) else null;
+        fn wrapColor(rgba: Rgba) ?*c.PyObject {
+            return if (ColorType == Rgb)
+                color.createColorPyObject(Rgb{ .r = rgba.r, .g = rgba.g, .b = rgba.b })
+            else
+                color.createColorPyObject(rgba);
         }
 
-        // Delegates a method call to the underlying color object.
         fn delegateToColorMethod(self_obj: ?*c.PyObject, method_name: [*c]const u8, args: ?*c.PyObject) ?*c.PyObject {
             const color_raw = itemMethodImpl(self_obj) orelse return null;
             defer c.Py_DecRef(color_raw);
@@ -48,12 +54,11 @@ fn PixelProxyBinding(comptime ColorType: type, comptime ProxyObjectType: type) t
         }
 
         fn repr(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-            // Delegate to the color object's repr
             return delegateToColorMethod(self_obj, "__repr__", null);
         }
 
         fn dealloc(self_obj: [*c]c.PyObject) callconv(.c) void {
-            const self: *ProxyObjectType = @ptrCast(self_obj);
+            const self: *PixelProxyObject = @ptrCast(self_obj);
             if (self.parent) |parent| c.Py_DecRef(parent);
             python.typeOf(self_obj).*.tp_free.?(self_obj);
         }
@@ -62,104 +67,60 @@ fn PixelProxyBinding(comptime ColorType: type, comptime ProxyObjectType: type) t
             if (op != c.Py_EQ and op != c.Py_NE) {
                 return python.notImplemented();
             }
-            const parent = Self.parentFromObj(self_obj);
+            const proxy: *PixelProxyObject = @ptrCast(self_obj);
+            const parent: ?*ImageObject = if (proxy.parent) |p| @ptrCast(@alignCast(p)) else null;
             if (parent == null or parent.?.py_image == null) {
                 return python.create(op != c.Py_EQ);
             }
-            const proxy: *ProxyObjectType = @ptrCast(self_obj);
             const px = parent.?.py_image.?.getPixelRgba(@intCast(proxy.row), @intCast(proxy.col));
+            const rgba = color_utils.parseColor(Rgba, @ptrCast(other_obj)) catch return python.notImplemented();
 
-            var equal = false;
-            const other: ?*c.PyObject = @ptrCast(other_obj);
-            const rgba = color_utils.parseColor(Rgba, other) catch return python.notImplemented();
-
-            if (std.meta.eql(ColorType, Rgb)) {
-                equal = (px.r == rgba.r and px.g == rgba.g and px.b == rgba.b and rgba.a == 255);
-            } else if (std.meta.eql(ColorType, Rgba)) {
-                equal = (px.r == rgba.r and px.g == rgba.g and px.b == rgba.b and px.a == rgba.a);
-            } else {
-                equal = (px == rgba);
-            }
-            return if (op == c.Py_EQ) python.create(equal) else python.create(!equal);
+            const equal = if (ColorType == Rgb)
+                (px.r == rgba.r and px.g == rgba.g and px.b == rgba.b and rgba.a == 255)
+            else
+                (px == rgba);
+            return python.create(if (op == c.Py_EQ) equal else !equal);
         }
 
         fn getField(comptime index: usize) fn (?*c.PyObject, ?*anyopaque) callconv(.c) ?*c.PyObject {
             return struct {
-                fn getter(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-                    _ = closure;
-                    const parent = Self.parentFromObj(self_obj) orelse {
-                        c.PyErr_SetString(c.PyExc_RuntimeError, "Invalid pixel proxy");
-                        return null;
-                    };
-                    if (parent.py_image) |pimg| {
-                        const proxy: *ProxyObjectType = @ptrCast(self_obj.?);
-                        const rgba = pimg.getPixelRgba(@intCast(proxy.row), @intCast(proxy.col));
-                        const value = @field(rgba, fields[index].name);
-                        return python.create(value);
-                    }
-                    c.PyErr_SetString(c.PyExc_RuntimeError, "Invalid pixel proxy");
-                    return null;
+                fn getter(self_obj: ?*c.PyObject, _: ?*anyopaque) callconv(.c) ?*c.PyObject {
+                    const pimg = unwrapParentImage(self_obj) orelse return null;
+                    const proxy: *PixelProxyObject = @ptrCast(@alignCast(self_obj.?));
+                    const rgba = pimg.getPixelRgba(@intCast(proxy.row), @intCast(proxy.col));
+                    return python.create(@field(rgba, fields[index].name));
                 }
             }.getter;
         }
 
         fn setField(comptime index: usize) fn (?*c.PyObject, ?*c.PyObject, ?*anyopaque) callconv(.c) c_int {
             return struct {
-                fn setter(self_obj: ?*c.PyObject, value: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) c_int {
-                    _ = closure;
+                fn setter(self_obj: ?*c.PyObject, value: ?*c.PyObject, _: ?*anyopaque) callconv(.c) c_int {
                     if (value == null) {
                         c.PyErr_SetString(c.PyExc_TypeError, "Cannot delete attribute");
                         return -1;
                     }
                     const T = fields[index].type;
                     const field_name = fields[index].name;
-                    const parsed = python.parse(T, value) catch |err| {
-                        switch (err) {
-                            python.ConversionError.not_integer => {
-                                c.PyErr_SetString(c.PyExc_TypeError, "Expected integer value");
-                                return -1;
-                            },
-                            python.ConversionError.not_float => {
-                                c.PyErr_SetString(c.PyExc_TypeError, "Expected float value");
-                                return -1;
-                            },
-                            python.ConversionError.integer_out_of_range, python.ConversionError.float_out_of_range => {
-                                if (std.meta.eql(ColorType, Rgb) or std.meta.eql(ColorType, Rgba)) {
-                                    c.PyErr_SetString(c.PyExc_ValueError, "Value must be between 0 and 255");
-                                } else {
-                                    const msg = color_registry.getValidationErrorMessage(ColorType);
-                                    c.PyErr_SetString(c.PyExc_ValueError, msg.ptr);
-                                }
-                                return -1;
-                            },
-                            else => {
-                                c.PyErr_SetString(c.PyExc_TypeError, "Unsupported value type");
-                                return -1;
-                            },
+                    const validator = struct {
+                        fn validate(comptime _: []const u8, val: anytype) bool {
+                            return color_registry.validateColorComponent(ColorType, field_name, val);
                         }
-                    };
-                    if (!color_registry.validateColorComponent(ColorType, field_name, parsed)) {
-                        if (std.meta.eql(ColorType, Rgb) or std.meta.eql(ColorType, Rgba)) {
-                            c.PyErr_SetString(c.PyExc_ValueError, "Value must be between 0 and 255");
-                        } else {
-                            const msg = color_registry.getValidationErrorMessage(ColorType);
-                            c.PyErr_SetString(c.PyExc_ValueError, msg.ptr);
-                        }
-                        return -1;
-                    }
-                    const parent = Self.parentFromObj(self_obj) orelse {
-                        c.PyErr_SetString(c.PyExc_RuntimeError, "Invalid pixel proxy");
-                        return -1;
-                    };
-                    if (parent.py_image) |pimg| {
-                        const proxy: *ProxyObjectType = @ptrCast(self_obj.?);
-                        var px = pimg.getPixelRgba(@intCast(proxy.row), @intCast(proxy.col));
-                        @field(px, field_name) = parsed;
-                        pimg.setPixelRgba(@intCast(proxy.row), @intCast(proxy.col), px);
-                        return 0;
-                    }
-                    c.PyErr_SetString(c.PyExc_RuntimeError, "Invalid pixel proxy");
-                    return -1;
+                    }.validate;
+                    const parsed = python.convertWithValidation(
+                        T,
+                        value,
+                        field_name,
+                        validator,
+                        "Value must be between 0 and 255",
+                    ) catch return -1;
+
+                    const pimg = unwrapParentImage(self_obj) orelse return -1;
+                    const proxy: *PixelProxyObject = @ptrCast(@alignCast(self_obj.?));
+                    var px = pimg.getPixelRgba(@intCast(proxy.row), @intCast(proxy.col));
+                    @field(px, field_name) = parsed;
+                    pimg.setPixelRgba(@intCast(proxy.row), @intCast(proxy.col), px);
+                    return 0;
                 }
             }.setter;
         }
@@ -167,7 +128,7 @@ fn PixelProxyBinding(comptime ColorType: type, comptime ProxyObjectType: type) t
         pub fn generateGetSet() [fields.len + 1]c.PyGetSetDef {
             var arr: [fields.len + 1]c.PyGetSetDef = undefined;
             inline for (fields, 0..) |f, i| {
-                arr[i] = c.PyGetSetDef{
+                arr[i] = .{
                     .name = f.name ++ "",
                     .get = Self.getField(i),
                     .set = Self.setField(i),
@@ -175,47 +136,28 @@ fn PixelProxyBinding(comptime ColorType: type, comptime ProxyObjectType: type) t
                     .closure = null,
                 };
             }
-            arr[fields.len] = c.PyGetSetDef{ .name = null, .get = null, .set = null, .doc = null, .closure = null };
+            arr[fields.len] = .{ .name = null, .get = null, .set = null, .doc = null, .closure = null };
             return arr;
         }
 
-        // `__format__`: delegate to the color object.
         fn formatMethod(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
             return delegateToColorMethod(self_obj, "__format__", args);
         }
 
-        // `to(space)`: delegate to the color object.
         fn toMethod(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
             return delegateToColorMethod(self_obj, "to", args);
         }
 
-        // `item`: extract the pixel value as a color object.
         fn itemMethodImpl(self_obj: ?*c.PyObject) ?*c.PyObject {
-            const parent = Self.parentFromObj(self_obj) orelse {
-                c.PyErr_SetString(c.PyExc_RuntimeError, "Invalid pixel proxy");
-                return null;
-            };
-
-            if (parent.py_image) |pimg| {
-                const proxy: *ProxyObjectType = @ptrCast(self_obj.?);
-                const rgba = pimg.getPixelRgba(@intCast(proxy.row), @intCast(proxy.col));
-
-                // Return the color as the appropriate type
-                return if (ColorType == Rgb)
-                    color.createColorPyObject(Rgb{ .r = rgba.r, .g = rgba.g, .b = rgba.b })
-                else
-                    color.createColorPyObject(rgba);
-            }
-
-            c.PyErr_SetString(c.PyExc_RuntimeError, "Invalid pixel proxy");
-            return null;
+            const pimg = unwrapParentImage(self_obj) orelse return null;
+            const proxy: *PixelProxyObject = @ptrCast(@alignCast(self_obj.?));
+            return wrapColor(pimg.getPixelRgba(@intCast(proxy.row), @intCast(proxy.col)));
         }
 
         fn itemMethod(self_obj: ?*c.PyObject, _: ?*c.PyObject) callconv(.c) ?*c.PyObject {
             return itemMethodImpl(self_obj);
         }
 
-        // `blend`: blend into the pixel and write it back.
         fn blendMethod(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
             const Params = struct {
                 overlay: ?*c.PyObject,
@@ -224,108 +166,58 @@ fn PixelProxyBinding(comptime ColorType: type, comptime ProxyObjectType: type) t
             var params: Params = undefined;
             python.parseArgs(Params, args, kwds, &params) catch return null;
 
-            const overlay_obj = params.overlay;
-            const mode_obj = params.mode;
+            const pimg = unwrapParentImage(self_obj) orelse return null;
+            const proxy: *PixelProxyObject = @ptrCast(@alignCast(self_obj.?));
+            const overlay = color_utils.parseColor(Rgba, params.overlay) catch return null;
+            const mode = enum_utils.pyToEnumOpt(zignal.Blending, params.mode, .{ .missing = .normal, .none = .normal }) catch return null;
 
-            const parent = Self.parentFromObj(self_obj) orelse {
-                c.PyErr_SetString(c.PyExc_RuntimeError, "Invalid pixel proxy");
-                return null;
-            };
-
-            if (parent.py_image) |pimg| {
-                const proxy: *ProxyObjectType = @ptrCast(self_obj.?);
-
-                // Parse overlay color
-                const overlay = color_utils.parseColor(Rgba, overlay_obj) catch {
-                    // Error already set by parseColor.
-                    return null;
-                };
-
-                const enum_utils = @import("enum_utils.zig");
-                const mode = enum_utils.pyToEnumOpt(zignal.Blending, mode_obj, .{ .missing = .normal, .none = .normal }) catch return null;
-
-                // Get current pixel, blend, and write back
-                const current = pimg.getPixelRgba(@intCast(proxy.row), @intCast(proxy.col));
-                const blended = current.blend(overlay, mode);
-                pimg.setPixelRgba(@intCast(proxy.row), @intCast(proxy.col), blended);
-
-                // Return the new blended color as an Rgb or Rgba object
-                return if (ColorType == Rgb)
-                    color.createColorPyObject(Rgb{ .r = blended.r, .g = blended.g, .b = blended.b })
-                else
-                    color.createColorPyObject(blended);
-            }
-
-            c.PyErr_SetString(c.PyExc_RuntimeError, "Invalid pixel proxy");
-            return null;
+            const current = pimg.getPixelRgba(@intCast(proxy.row), @intCast(proxy.col));
+            const blended = current.blend(overlay, mode);
+            pimg.setPixelRgba(@intCast(proxy.row), @intCast(proxy.col), blended);
+            return wrapColor(blended);
         }
 
-        // Generate methods array
-        // __format__, blend, item, to, plus null terminator
-        pub fn generateMethods() [5]c.PyMethodDef {
-            var methods: [5]c.PyMethodDef = undefined;
-            var index: usize = 0;
-
-            // Add __format__ method
-            methods[index] = c.PyMethodDef{
+        pub const methods = [_]c.PyMethodDef{
+            .{
                 .ml_name = "__format__",
                 .ml_meth = @ptrCast(&formatMethod),
                 .ml_flags = c.METH_VARARGS,
                 .ml_doc = "Format the pixel with optional format specifier (supports 'sgr')",
-            };
-            index += 1;
-
-            // Add blend method
-            methods[index] = c.PyMethodDef{
+            },
+            .{
                 .ml_name = "blend",
                 .ml_meth = @ptrCast(&blendMethod),
                 .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS,
                 .ml_doc = "Blend with another color using the specified blend mode",
-            };
-            index += 1;
-
-            // Add item method
-            methods[index] = c.PyMethodDef{
+            },
+            .{
                 .ml_name = "item",
                 .ml_meth = @ptrCast(&itemMethod),
                 .ml_flags = c.METH_NOARGS,
                 .ml_doc = "Extract the pixel value as a color object",
-            };
-            index += 1;
-
-            // Generic to(space) conversion
-            methods[index] = c.PyMethodDef{
+            },
+            .{
                 .ml_name = "to",
                 .ml_meth = @ptrCast(&toMethod),
                 .ml_flags = c.METH_VARARGS,
                 .ml_doc = "Convert to the given color type (pass the class, e.g. zignal.Rgb)",
-            };
-            index += 1;
-
-            // Null terminator
-            methods[index] = c.PyMethodDef{
-                .ml_name = null,
-                .ml_meth = null,
-                .ml_flags = 0,
-                .ml_doc = null,
-            };
-
-            return methods;
-        }
+            },
+            .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
+        };
     };
 }
 
-const RgbProxyBinding = PixelProxyBinding(Rgb, RgbPixelProxy);
-const RgbaProxyBinding = PixelProxyBinding(Rgba, RgbaPixelProxy);
+const RgbProxyBinding = PixelProxyBinding(Rgb);
+const RgbaProxyBinding = PixelProxyBinding(Rgba);
 
 var rgb_proxy_getset = RgbProxyBinding.generateGetSet();
 var rgba_proxy_getset = RgbaProxyBinding.generateGetSet();
-var rgb_proxy_methods = RgbProxyBinding.generateMethods();
-var rgba_proxy_methods = RgbaProxyBinding.generateMethods();
+var rgb_proxy_methods = RgbProxyBinding.methods;
+var rgba_proxy_methods = RgbaProxyBinding.methods;
 
 pub var RgbPixelProxyType = python.buildTypeObject(.{
     .name = "zignal.RgbPixelProxy",
-    .basicsize = @sizeOf(RgbPixelProxy),
+    .basicsize = @sizeOf(PixelProxyObject),
     .doc = "Proxy object for RGB pixel access",
     .methods = @ptrCast(&rgb_proxy_methods),
     .getset = @ptrCast(&rgb_proxy_getset),
@@ -336,7 +228,7 @@ pub var RgbPixelProxyType = python.buildTypeObject(.{
 
 pub var RgbaPixelProxyType = python.buildTypeObject(.{
     .name = "zignal.RgbaPixelProxy",
-    .basicsize = @sizeOf(RgbaPixelProxy),
+    .basicsize = @sizeOf(PixelProxyObject),
     .doc = "Proxy object for RGBA pixel access",
     .methods = @ptrCast(&rgba_proxy_methods),
     .getset = @ptrCast(&rgba_proxy_getset),
@@ -345,24 +237,20 @@ pub var RgbaPixelProxyType = python.buildTypeObject(.{
     .richcompare = RgbaProxyBinding.richcompare,
 });
 
-pub fn makeRgbProxy(parent: ?*c.PyObject, row: c.Py_ssize_t, col: c.Py_ssize_t) ?*c.PyObject {
-    const proxy_obj = c.PyType_GenericAlloc(&RgbPixelProxyType, 0);
-    if (proxy_obj == null) return null;
-    const proxy: *RgbPixelProxy = @ptrCast(proxy_obj);
+fn makeProxy(type_obj: *c.PyTypeObject, parent: ?*c.PyObject, row: c.Py_ssize_t, col: c.Py_ssize_t) ?*c.PyObject {
+    const proxy_obj = c.PyType_GenericAlloc(type_obj, 0) orelse return null;
+    const proxy: *PixelProxyObject = @ptrCast(proxy_obj);
     proxy.parent = parent;
     proxy.row = row;
     proxy.col = col;
-    if (parent != null) c.Py_IncRef(parent);
+    if (parent) |p| c.Py_IncRef(p);
     return proxy_obj;
 }
 
+pub fn makeRgbProxy(parent: ?*c.PyObject, row: c.Py_ssize_t, col: c.Py_ssize_t) ?*c.PyObject {
+    return makeProxy(&RgbPixelProxyType, parent, row, col);
+}
+
 pub fn makeRgbaProxy(parent: ?*c.PyObject, row: c.Py_ssize_t, col: c.Py_ssize_t) ?*c.PyObject {
-    const proxy_obj = c.PyType_GenericAlloc(&RgbaPixelProxyType, 0);
-    if (proxy_obj == null) return null;
-    const proxy: *RgbaPixelProxy = @ptrCast(proxy_obj);
-    proxy.parent = parent;
-    proxy.row = row;
-    proxy.col = col;
-    if (parent != null) c.Py_IncRef(parent);
-    return proxy_obj;
+    return makeProxy(&RgbaPixelProxyType, parent, row, col);
 }

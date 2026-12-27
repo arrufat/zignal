@@ -86,6 +86,50 @@ fn rectangle_init_center(_: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     return python.create(rect);
 }
 
+fn selfRect(self_obj: ?*c.PyObject) Rectangle {
+    const self = python.safeCast(RectangleObject, self_obj);
+    return .init(self.left, self.top, self.right, self.bottom);
+}
+
+fn rectNoArg(comptime method: []const u8) fn (?*c.PyObject, ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    return struct {
+        fn call(self_obj: ?*c.PyObject, _: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+            return python.create(@call(.auto, @field(Rectangle, method), .{selfRect(self_obj)}));
+        }
+    }.call;
+}
+
+fn rectBinary(comptime method: []const u8) fn (?*c.PyObject, ?*c.PyObject, ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    return struct {
+        fn call(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+            const Params = struct { other: ?*c.PyObject };
+            var params: Params = undefined;
+            python.parseArgs(Params, args, kwds, &params) catch return null;
+            const other = python.parse(Rectangle, params.other) catch return null;
+            return python.create(@call(.auto, @field(Rectangle, method), .{ selfRect(self_obj), other }));
+        }
+    }.call;
+}
+
+fn rectAmount(comptime method: []const u8) fn (?*c.PyObject, ?*c.PyObject, ?*c.PyObject) callconv(.c) ?*c.PyObject {
+    return struct {
+        fn call(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
+            const Params = struct { amount: f64 };
+            var params: Params = undefined;
+            python.parseArgs(Params, args, kwds, &params) catch return null;
+            return python.create(@call(.auto, @field(Rectangle, method), .{ selfRect(self_obj), params.amount }));
+        }
+    }.call;
+}
+
+fn rectGetter(comptime method: []const u8) fn (?*c.PyObject, ?*anyopaque) callconv(.c) ?*c.PyObject {
+    return struct {
+        fn get(self_obj: ?*c.PyObject, _: ?*anyopaque) callconv(.c) ?*c.PyObject {
+            return python.create(@call(.auto, @field(Rectangle, method), .{selfRect(self_obj)}));
+        }
+    }.get;
+}
+
 // Instance methods
 const rectangle_is_empty_doc =
     \\Check if the rectangle is ill-formed (empty).
@@ -102,12 +146,6 @@ const rectangle_is_empty_doc =
     \\```
 ;
 
-fn rectangle_is_empty(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(rect.isEmpty());
-}
-
 const rectangle_area_doc =
     \\Calculate the area of the rectangle.
     \\
@@ -117,12 +155,6 @@ const rectangle_area_doc =
     \\print(rect.area())  # 5000.0
     \\```
 ;
-
-fn rectangle_area(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(rect.area());
-}
 
 const rectangle_contains_doc =
     \\Check if a point is inside the rectangle.
@@ -145,9 +177,8 @@ fn rectangle_contains(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyOb
     const Params = struct { point: ?*c.PyObject };
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
     const p = python.parse(zignal.Point(2, f64), params.point) catch return null;
-    return python.create(rect.contains(p));
+    return python.create(selfRect(self_obj).contains(p));
 }
 
 const rectangle_center_doc =
@@ -157,44 +188,9 @@ const rectangle_center_doc =
     \\- `tuple[float, float]`: Center coordinates `(x, y)`
 ;
 
-fn rectangle_center(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    const p = rect.center();
-    return c.Py_BuildValue("(dd)", p.x(), p.y());
-}
-
 const rectangle_corner_doc =
     \\Return a rectangle corner as (x, y).
 ;
-
-fn rectangle_top_left(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    const p = rect.topLeft();
-    return c.Py_BuildValue("(dd)", p.x(), p.y());
-}
-
-fn rectangle_top_right(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    const p = rect.topRight();
-    return c.Py_BuildValue("(dd)", p.x(), p.y());
-}
-
-fn rectangle_bottom_left(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    const p = rect.bottomLeft();
-    return c.Py_BuildValue("(dd)", p.x(), p.y());
-}
-
-fn rectangle_bottom_right(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    const p = rect.bottomRight();
-    return c.Py_BuildValue("(dd)", p.x(), p.y());
-}
 
 const rectangle_grow_doc =
     \\Create a new rectangle expanded by the given amount.
@@ -210,14 +206,6 @@ const rectangle_grow_doc =
     \\```
 ;
 
-fn rectangle_grow(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const Params = struct { amount: f64 };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(rect.grow(params.amount));
-}
-
 const rectangle_shrink_doc =
     \\Create a new rectangle shrunk by the given amount.
     \\
@@ -231,14 +219,6 @@ const rectangle_shrink_doc =
     \\# Creates Rectangle(50, 50, 100, 100)
     \\```
 ;
-
-fn rectangle_shrink(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const Params = struct { amount: f64 };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(rect.shrink(params.amount));
-}
 
 const rectangle_translate_doc =
     \\Create a new rectangle translated by (dx, dy).
@@ -255,8 +235,7 @@ fn rectangle_translate(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyO
     const Params = struct { dx: f64, dy: f64 };
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(rect.translate(params.dx, params.dy));
+    return python.create(selfRect(self_obj).translate(params.dx, params.dy));
 }
 
 const rectangle_clip_doc =
@@ -274,8 +253,7 @@ fn rectangle_clip(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
     const bounds = python.parse(Rectangle, params.bounds) catch return null;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(rect.clip(bounds.reorder()));
+    return python.create(selfRect(self_obj).clip(bounds.reorder()));
 }
 
 const rectangle_intersect_doc =
@@ -300,18 +278,6 @@ const rectangle_intersect_doc =
     \\```
 ;
 
-fn rectangle_intersect(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const Params = struct { other: ?*c.PyObject };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    const other = python.parse(Rectangle, params.other) catch return null;
-    return if (rect.intersect(other)) |intersection|
-        return python.create(intersection)
-    else
-        return python.none();
-}
-
 const rectangle_iou_doc =
     \\Calculate the Intersection over Union (IoU) with another rectangle.
     \\
@@ -335,17 +301,6 @@ const rectangle_iou_doc =
     \\iou = rect1.iou(rect3)  # Returns 0.0
     \\```
 ;
-
-fn rectangle_iou(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const Params = struct {
-        other: ?*c.PyObject,
-    };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
-    const self = python.parse(Rectangle, self_obj) catch return null;
-    const other = python.parse(Rectangle, params.other) catch return null;
-    return python.create(self.iou(other));
-}
 
 const rectangle_overlaps_doc =
     \\Check if this rectangle overlaps with another based on IoU and coverage thresholds.
@@ -400,9 +355,8 @@ fn rectangle_overlaps(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwargs: ?*c.Py
     python.parseArgs(Params, args, kwargs, &params) catch return null;
     _ = python.validateRange(f64, params.iou_thresh, 0.0, 1.0, "iou_thresh") catch return null;
     _ = python.validateRange(f64, params.coverage_thresh, 0.0, 1.0, "coverage_thresh") catch return null;
-    const self = python.parse(Rectangle, self_obj) catch return null;
     const other = python.parse(Rectangle, params.other) catch return null;
-    return python.create(self.overlaps(other, params.iou_thresh, params.coverage_thresh));
+    return python.create(selfRect(self_obj).overlaps(other, params.iou_thresh, params.coverage_thresh));
 }
 
 const rectangle_diagonal_doc =
@@ -411,12 +365,6 @@ const rectangle_diagonal_doc =
     \\## Returns
     \\- `float`: Length of the diagonal (0.0 for empty rectangles)
 ;
-
-fn rectangle_diagonal(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const rect = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(rect.diagonal());
-}
 
 const rectangle_covers_doc =
     \\Check if this rectangle fully contains another rectangle.
@@ -428,15 +376,6 @@ const rectangle_covers_doc =
     \\- `bool`: True if `other` lies completely inside this rectangle
 ;
 
-fn rectangle_covers(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const Params = struct { other: ?*c.PyObject };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
-    const self = python.parse(Rectangle, self_obj) catch return null;
-    const other = python.parse(Rectangle, params.other) catch return null;
-    return python.create(self.covers(other));
-}
-
 const rectangle_merge_doc =
     \\Return the bounding box containing both rectangles.
     \\
@@ -447,27 +386,12 @@ const rectangle_merge_doc =
     \\- `Rectangle`: The merged bounding box.
 ;
 
-fn rectangle_merge(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    const Params = struct { other: ?*c.PyObject };
-    var params: Params = undefined;
-    python.parseArgs(Params, args, kwds, &params) catch return null;
-    const self = python.parse(Rectangle, self_obj) catch return null;
-    const other = python.parse(Rectangle, params.other) catch return null;
-    return python.create(self.merge(other));
-}
-
 const rectangle_reorder_doc =
     \\Return a new rectangle with coordinates re-ordered such that `left` <= `right` and `top` <= `bottom`.
     \\
     \\## Returns
     \\- `Rectangle`: A new rectangle with ordered coordinates.
 ;
-
-fn rectangle_reorder(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const self = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(self.reorder());
-}
 
 const rectangle_aspect_ratio_doc =
     \\Return the aspect ratio (width / height).
@@ -476,35 +400,9 @@ const rectangle_aspect_ratio_doc =
     \\Returns `NaN` if both width and height are 0.
 ;
 
-fn rectangle_aspect_ratio(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const self = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(self.aspectRatio());
-}
-
 const rectangle_perimeter_doc =
     \\Return the perimeter of the rectangle.
 ;
-
-fn rectangle_perimeter(self_obj: ?*c.PyObject, args: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    const self = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(self.perimeter());
-}
-
-// Property getters
-
-fn rectangle_get_width(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const self = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(self.width());
-}
-
-fn rectangle_get_height(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
-    _ = closure;
-    const self = python.parse(Rectangle, self_obj) catch return null;
-    return python.create(self.height());
-}
 
 pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     .{
@@ -517,7 +415,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "is_empty",
-        .meth = @ptrCast(&rectangle_is_empty),
+        .meth = @ptrCast(&rectNoArg("isEmpty")),
         .flags = c.METH_NOARGS,
         .doc = rectangle_is_empty_doc,
         .params = "self",
@@ -525,7 +423,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "area",
-        .meth = @ptrCast(&rectangle_area),
+        .meth = @ptrCast(&rectNoArg("area")),
         .flags = c.METH_NOARGS,
         .doc = rectangle_area_doc,
         .params = "self",
@@ -541,7 +439,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "center",
-        .meth = @ptrCast(&rectangle_center),
+        .meth = @ptrCast(&rectNoArg("center")),
         .flags = c.METH_NOARGS,
         .doc = rectangle_center_doc,
         .params = "self",
@@ -549,7 +447,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "top_left",
-        .meth = @ptrCast(&rectangle_top_left),
+        .meth = @ptrCast(&rectNoArg("topLeft")),
         .flags = c.METH_NOARGS,
         .doc = rectangle_corner_doc,
         .params = "self",
@@ -557,7 +455,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "top_right",
-        .meth = @ptrCast(&rectangle_top_right),
+        .meth = @ptrCast(&rectNoArg("topRight")),
         .flags = c.METH_NOARGS,
         .doc = rectangle_corner_doc,
         .params = "self",
@@ -565,7 +463,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "bottom_left",
-        .meth = @ptrCast(&rectangle_bottom_left),
+        .meth = @ptrCast(&rectNoArg("bottomLeft")),
         .flags = c.METH_NOARGS,
         .doc = rectangle_corner_doc,
         .params = "self",
@@ -573,7 +471,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "bottom_right",
-        .meth = @ptrCast(&rectangle_bottom_right),
+        .meth = @ptrCast(&rectNoArg("bottomRight")),
         .flags = c.METH_NOARGS,
         .doc = rectangle_corner_doc,
         .params = "self",
@@ -581,7 +479,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "grow",
-        .meth = @ptrCast(&rectangle_grow),
+        .meth = @ptrCast(&rectAmount("grow")),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS,
         .doc = rectangle_grow_doc,
         .params = "self, amount: float",
@@ -589,7 +487,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "shrink",
-        .meth = @ptrCast(&rectangle_shrink),
+        .meth = @ptrCast(&rectAmount("shrink")),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS,
         .doc = rectangle_shrink_doc,
         .params = "self, amount: float",
@@ -613,7 +511,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "intersect",
-        .meth = @ptrCast(&rectangle_intersect),
+        .meth = @ptrCast(&rectBinary("intersect")),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS,
         .doc = rectangle_intersect_doc,
         .params = "self, other: Rectangle | tuple[float, float, float, float]",
@@ -621,7 +519,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "iou",
-        .meth = @ptrCast(&rectangle_iou),
+        .meth = @ptrCast(&rectBinary("iou")),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS,
         .doc = rectangle_iou_doc,
         .params = "self, other: Rectangle | tuple[float, float, float, float]",
@@ -637,7 +535,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "covers",
-        .meth = @ptrCast(&rectangle_covers),
+        .meth = @ptrCast(&rectBinary("covers")),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS,
         .doc = rectangle_covers_doc,
         .params = "self, other: Rectangle | tuple[float, float, float, float]",
@@ -645,7 +543,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "merge",
-        .meth = @ptrCast(&rectangle_merge),
+        .meth = @ptrCast(&rectBinary("merge")),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS,
         .doc = rectangle_merge_doc,
         .params = "self, other: Rectangle | tuple[float, float, float, float]",
@@ -653,7 +551,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "reorder",
-        .meth = @ptrCast(&rectangle_reorder),
+        .meth = @ptrCast(&rectNoArg("reorder")),
         .flags = c.METH_NOARGS,
         .doc = rectangle_reorder_doc,
         .params = "self",
@@ -661,7 +559,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "aspect_ratio",
-        .meth = @ptrCast(&rectangle_aspect_ratio),
+        .meth = @ptrCast(&rectNoArg("aspectRatio")),
         .flags = c.METH_NOARGS,
         .doc = rectangle_aspect_ratio_doc,
         .params = "self",
@@ -669,7 +567,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "perimeter",
-        .meth = @ptrCast(&rectangle_perimeter),
+        .meth = @ptrCast(&rectNoArg("perimeter")),
         .flags = c.METH_NOARGS,
         .doc = rectangle_perimeter_doc,
         .params = "self",
@@ -677,7 +575,7 @@ pub const rectangle_methods_metadata = [_]python.MethodWithMetadata{
     },
     .{
         .name = "diagonal",
-        .meth = @ptrCast(&rectangle_diagonal),
+        .meth = @ptrCast(&rectNoArg("diagonal")),
         .flags = c.METH_NOARGS,
         .doc = rectangle_diagonal_doc,
         .params = "self",
@@ -718,14 +616,14 @@ pub const rectangle_properties_metadata = [_]python.PropertyWithMetadata{
     },
     .{
         .name = "width",
-        .get = @ptrCast(&rectangle_get_width),
+        .get = @ptrCast(&rectGetter("width")),
         .set = null,
         .doc = "Width of the rectangle (`right` - `left`)",
         .type = "float",
     },
     .{
         .name = "height",
-        .get = @ptrCast(&rectangle_get_height),
+        .get = @ptrCast(&rectGetter("height")),
         .set = null,
         .doc = "Height of the rectangle (`bottom` - `top`)",
         .type = "float",

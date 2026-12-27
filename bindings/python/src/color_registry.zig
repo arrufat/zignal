@@ -38,14 +38,14 @@ pub const color_types = .{
 };
 
 /// Validates a color component against the range of its field and color family.
-pub fn validateColorComponent(comptime ColorType: type, field_name: []const u8, value: anytype) bool {
+pub fn validateColorComponent(comptime ColorType: type, comptime field_name: []const u8, value: anytype) bool {
     // Apply validation rules grouped by color type families
     return switch (ColorType) {
         // HSV/HSL family: same validation rules (h: 0-360, s/v/l: 0-100)
         Hsv, Hsl => {
-            if (std.mem.eql(u8, field_name, "h")) {
+            if (comptime std.mem.eql(u8, field_name, "h")) {
                 return value >= 0.0 and value <= 360.0;
-            } else if (std.mem.eql(u8, field_name, "s") or
+            } else if (comptime std.mem.eql(u8, field_name, "s") or
                 std.mem.eql(u8, field_name, "v") or
                 std.mem.eql(u8, field_name, "l"))
             {
@@ -56,9 +56,9 @@ pub fn validateColorComponent(comptime ColorType: type, field_name: []const u8, 
 
         // Lab: L: 0-100, a/b: -128 to 127
         Lab => {
-            if (std.mem.eql(u8, field_name, "l")) {
+            if (comptime std.mem.eql(u8, field_name, "l")) {
                 return value >= 0.0 and value <= 100.0;
-            } else if (std.mem.eql(u8, field_name, "a") or std.mem.eql(u8, field_name, "b")) {
+            } else if (comptime std.mem.eql(u8, field_name, "a") or std.mem.eql(u8, field_name, "b")) {
                 return value >= -128.0 and value <= 127.0;
             }
             return false;
@@ -66,9 +66,9 @@ pub fn validateColorComponent(comptime ColorType: type, field_name: []const u8, 
 
         // Oklab: L: 0-1, a/b: -0.5 to 0.5
         Oklab => {
-            if (std.mem.eql(u8, field_name, "l")) {
+            if (comptime std.mem.eql(u8, field_name, "l")) {
                 return value >= 0.0 and value <= 1.0;
-            } else if (std.mem.eql(u8, field_name, "a") or std.mem.eql(u8, field_name, "b")) {
+            } else if (comptime std.mem.eql(u8, field_name, "a") or std.mem.eql(u8, field_name, "b")) {
                 return value >= -0.5 and value <= 0.5;
             }
             return false;
@@ -76,11 +76,11 @@ pub fn validateColorComponent(comptime ColorType: type, field_name: []const u8, 
 
         // Oklch: L: 0-1, c: 0-0.5, h: 0-360
         Oklch => {
-            if (std.mem.eql(u8, field_name, "l")) {
+            if (comptime std.mem.eql(u8, field_name, "l")) {
                 return value >= 0.0 and value <= 1.0;
-            } else if (std.mem.eql(u8, field_name, "c")) {
+            } else if (comptime std.mem.eql(u8, field_name, "c")) {
                 return value >= 0.0 and value <= 0.5;
-            } else if (std.mem.eql(u8, field_name, "h")) {
+            } else if (comptime std.mem.eql(u8, field_name, "h")) {
                 return value >= 0.0 and value <= 360.0;
             }
             return false;
@@ -88,11 +88,11 @@ pub fn validateColorComponent(comptime ColorType: type, field_name: []const u8, 
 
         // Lch: L: 0-100, c: >=0, h: 0-360
         Lch => {
-            if (std.mem.eql(u8, field_name, "l")) {
+            if (comptime std.mem.eql(u8, field_name, "l")) {
                 return value >= 0.0 and value <= 100.0;
-            } else if (std.mem.eql(u8, field_name, "c")) {
+            } else if (comptime std.mem.eql(u8, field_name, "c")) {
                 return value >= 0.0;
-            } else if (std.mem.eql(u8, field_name, "h")) {
+            } else if (comptime std.mem.eql(u8, field_name, "h")) {
                 return value >= 0.0 and value <= 360.0;
             }
             return false;
@@ -100,7 +100,7 @@ pub fn validateColorComponent(comptime ColorType: type, field_name: []const u8, 
 
         // XYZ: 0-150 (can exceed 100)
         Xyz => {
-            if (std.mem.eql(u8, field_name, "x") or
+            if (comptime std.mem.eql(u8, field_name, "x") or
                 std.mem.eql(u8, field_name, "y") or
                 std.mem.eql(u8, field_name, "z"))
             {
@@ -111,7 +111,7 @@ pub fn validateColorComponent(comptime ColorType: type, field_name: []const u8, 
 
         // LMS: L/M/S cone responses
         Lms => {
-            if (std.mem.eql(u8, field_name, "l") or
+            if (comptime std.mem.eql(u8, field_name, "l") or
                 std.mem.eql(u8, field_name, "m") or
                 std.mem.eql(u8, field_name, "s"))
             {
@@ -122,7 +122,7 @@ pub fn validateColorComponent(comptime ColorType: type, field_name: []const u8, 
 
         // XYB: JPEG XL color space
         Xyb => {
-            if (std.mem.eql(u8, field_name, "x") or
+            if (comptime std.mem.eql(u8, field_name, "x") or
                 std.mem.eql(u8, field_name, "y") or
                 std.mem.eql(u8, field_name, "b"))
             {

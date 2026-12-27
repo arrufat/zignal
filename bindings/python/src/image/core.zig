@@ -477,22 +477,22 @@ pub fn image_convert(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObj
 
     const is_type_obj = c.PyObject_TypeCheck(dtype_obj.?, &c.PyType_Type) != 0;
     if (is_type_obj) {
-        if (dtype_obj.? == @as(*c.PyObject, @ptrCast(&color_bindings.gray))) {
+        if (dtype_obj.? == @as(*c.PyObject, @ptrCast(color_bindings.typeObject(zignal.Gray(u8))))) {
             target_gray = true;
-        } else if (dtype_obj.? == @as(*c.PyObject, @ptrCast(&color_bindings.rgb))) {
+        } else if (dtype_obj.? == @as(*c.PyObject, @ptrCast(color_bindings.typeObject(Rgb)))) {
             target_rgb = true;
-        } else if (dtype_obj.? == @as(*c.PyObject, @ptrCast(&color_bindings.rgba))) {
+        } else if (dtype_obj.? == @as(*c.PyObject, @ptrCast(color_bindings.typeObject(Rgba)))) {
             target_rgba = true;
         } else {
             python.setTypeError("zignal.Gray, zignal.Rgb, or zignal.Rgba", dtype_obj);
             return null;
         }
     } else {
-        if (c.PyObject_IsInstance(dtype_obj.?, @ptrCast(&color_bindings.gray)) == 1) {
+        if (c.PyObject_IsInstance(dtype_obj.?, @ptrCast(color_bindings.typeObject(zignal.Gray(u8)))) == 1) {
             target_gray = true;
-        } else if (c.PyObject_IsInstance(dtype_obj.?, @ptrCast(&color_bindings.rgb)) == 1) {
+        } else if (c.PyObject_IsInstance(dtype_obj.?, @ptrCast(color_bindings.typeObject(Rgb))) == 1) {
             target_rgb = true;
-        } else if (c.PyObject_IsInstance(dtype_obj.?, @ptrCast(&color_bindings.rgba)) == 1) {
+        } else if (c.PyObject_IsInstance(dtype_obj.?, @ptrCast(color_bindings.typeObject(Rgba))) == 1) {
             target_rgba = true;
         } else {
             python.setTypeError("zignal.Gray, zignal.Rgb, or zignal.Rgba", dtype_obj);
@@ -804,9 +804,9 @@ pub fn image_get_dtype(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c
     python.ensureInitialized(self, "py_image", "Image not initialized") catch return null;
 
     const dtype_obj: *c.PyObject = switch (self.py_image.?.data) {
-        .gray => @ptrCast(&color_bindings.gray),
-        .rgb => @ptrCast(&color_bindings.rgb),
-        .rgba => @ptrCast(&color_bindings.rgba),
+        .gray => @ptrCast(color_bindings.typeObject(zignal.Gray(u8))),
+        .rgb => @ptrCast(color_bindings.typeObject(Rgb)),
+        .rgba => @ptrCast(color_bindings.typeObject(Rgba)),
     };
     c.Py_IncRef(dtype_obj);
     return dtype_obj;

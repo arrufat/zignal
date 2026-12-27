@@ -61,127 +61,11 @@ pub const PyCanvas = struct {
         };
     }
 
-    /// Fills the entire canvas with a color.
-    pub fn fill(self: *Self, color: Rgba) void {
-        switch (self.data) {
-            inline else => |*canvas| canvas.fill(color),
-        }
-    }
-
-    /// Draws a line.
-    pub fn drawLine(self: *Self, p1: anytype, p2: anytype, color: Rgba, width: u32, opts: DrawOptions) void {
-        switch (self.data) {
-            inline else => |*canvas| canvas.drawLine(p1, p2, color, width, opts),
-        }
-    }
-
-    /// Draws a rectangle.
-    pub fn drawRectangle(self: *Self, rect: anytype, color: Rgba, width: u32, opts: DrawOptions) void {
-        switch (self.data) {
-            inline else => |*canvas| canvas.drawRectangle(rect, color, width, opts),
-        }
-    }
-
-    /// Fills a rectangle.
-    pub fn fillRectangle(self: *Self, rect: anytype, color: Rgba, opts: DrawOptions) void {
-        switch (self.data) {
-            inline else => |*canvas| canvas.fillRectangle(rect, color, opts),
-        }
-    }
-
-    /// Draws a polygon.
-    pub fn drawPolygon(self: *Self, points: anytype, color: Rgba, width: u32, opts: DrawOptions) void {
-        switch (self.data) {
-            inline else => |*canvas| canvas.drawPolygon(points, color, width, opts),
-        }
-    }
-
-    /// Fills a polygon.
-    pub fn fillPolygon(self: *Self, points: anytype, color: Rgba, opts: DrawOptions) !void {
-        switch (self.data) {
-            inline else => |*canvas| try canvas.fillPolygon(points, color, opts),
-        }
-    }
-
-    /// Draws a circle.
-    pub fn drawCircle(self: *Self, center: anytype, radius: anytype, color: Rgba, width: u32, opts: DrawOptions) void {
-        switch (self.data) {
-            inline else => |*canvas| canvas.drawCircle(center, radius, color, width, opts),
-        }
-    }
-
-    /// Fills a circle.
-    pub fn fillCircle(self: *Self, center: anytype, radius: anytype, color: Rgba, opts: DrawOptions) void {
-        switch (self.data) {
-            inline else => |*canvas| canvas.fillCircle(center, radius, color, opts),
-        }
-    }
-
-    /// Draws a quadratic Bezier curve.
-    pub fn drawQuadraticBezier(self: *Self, p0: anytype, p1: anytype, p2: anytype, color: Rgba, width: u32, opts: DrawOptions) void {
-        switch (self.data) {
-            inline else => |*canvas| canvas.drawQuadraticBezier(p0, p1, p2, color, width, opts),
-        }
-    }
-
-    /// Draws a cubic Bezier curve.
-    pub fn drawCubicBezier(self: *Self, p0: anytype, p1: anytype, p2: anytype, p3: anytype, color: Rgba, width: u32, opts: DrawOptions) void {
-        switch (self.data) {
-            inline else => |*canvas| canvas.drawCubicBezier(p0, p1, p2, p3, color, width, opts),
-        }
-    }
-
-    /// Draws a spline polygon.
-    pub fn drawSplinePolygon(self: *Self, points: anytype, color: Rgba, width: u32, tension: f32, opts: DrawOptions) void {
-        switch (self.data) {
-            inline else => |*canvas| canvas.drawSplinePolygon(points, color, width, tension, opts),
-        }
-    }
-
-    /// Fills a spline polygon.
-    pub fn fillSplinePolygon(self: *Self, points: anytype, color: Rgba, tension: f32, opts: DrawOptions) !void {
-        switch (self.data) {
-            inline else => |*canvas| try canvas.fillSplinePolygon(points, color, tension, opts),
-        }
-    }
-
-    /// Draws an arc.
-    pub fn drawArc(self: *Self, center: anytype, radius: f32, start_angle: f32, end_angle: f32, color: Rgba, width: u32, opts: DrawOptions) !void {
-        switch (self.data) {
-            inline else => |*canvas| try canvas.drawArc(center, radius, start_angle, end_angle, color, width, opts),
-        }
-    }
-
-    /// Fills an arc.
-    pub fn fillArc(self: *Self, center: anytype, radius: f32, start_angle: f32, end_angle: f32, color: Rgba, opts: DrawOptions) !void {
-        switch (self.data) {
-            inline else => |*canvas| try canvas.fillArc(center, radius, start_angle, end_angle, color, opts),
-        }
-    }
-
-    /// Draws text at `size` pixels, or the font's default size.
-    pub fn drawText(self: *Self, text: []const u8, position: anytype, color: Rgba, font: Font, size: ?f32, opts: DrawOptions) !void {
-        switch (self.data) {
-            inline else => |*canvas| try canvas.drawText(text, position, color, font, size, opts),
-        }
-    }
-
-    pub fn drawTextBox(self: *Self, text: []const u8, box: zignal.Rectangle(f32), color: Rgba, font: Font, size: ?f32, layout: zignal.font.TextLayout, opts: DrawOptions) !void {
-        switch (self.data) {
-            inline else => |*canvas| try canvas.drawTextBox(text, box, color, font, size, layout, opts),
-        }
-    }
-
-    pub fn drawTextOutline(self: *Self, text: []const u8, position: anytype, color: Rgba, font: Font, size: ?f32, width: f32, opts: DrawOptions) !void {
-        switch (self.data) {
-            inline else => |*canvas| try canvas.drawTextOutline(text, position, color, font, size, width, opts),
-        }
-    }
-
-    pub fn drawTextBoxOutline(self: *Self, text: []const u8, box: zignal.Rectangle(f32), color: Rgba, font: Font, size: ?f32, width: f32, layout: zignal.font.TextLayout, opts: DrawOptions) !void {
-        switch (self.data) {
-            inline else => |*canvas| try canvas.drawTextBoxOutline(text, box, color, font, size, width, layout, opts),
-        }
+    /// Invokes a method on the active `zignal.Canvas` variant.
+    pub fn call(self: *Self, comptime method: []const u8, args: anytype) @TypeOf(@call(.auto, @field(zignal.Canvas(u8), method), .{self.data.gray} ++ args)) {
+        return switch (self.data) {
+            inline else => |canvas| @call(.auto, @field(@TypeOf(canvas), method), .{canvas} ++ args),
+        };
     }
 
     /// Draws another image.
@@ -269,17 +153,7 @@ pub const CanvasObject = extern struct {
     py_canvas: ?*PyCanvas,
 };
 
-fn canvas_new(type_obj: ?*c.PyTypeObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-    _ = args;
-    _ = kwds;
-
-    const self: ?*CanvasObject = @ptrCast(c.PyType_GenericAlloc(type_obj, 0));
-    if (self) |obj| {
-        obj.image_ref = null;
-        obj.py_canvas = null;
-    }
-    return @ptrCast(self);
-}
+const canvas_new = python.genericNew(CanvasObject);
 
 fn canvas_init(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) callconv(.c) c_int {
     const self = python.safeCast(CanvasObject, self_obj);
@@ -325,21 +199,16 @@ fn canvas_init(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) c
     return 0;
 }
 
-fn canvas_dealloc(self_obj: ?*c.PyObject) callconv(.c) void {
-    const self = python.safeCast(CanvasObject, self_obj);
-
-    // Free the PyCanvas
+fn canvasDeinit(self: *CanvasObject) void {
     if (self.py_canvas) |ptr| {
         allocator.destroy(ptr);
     }
-
-    // Release reference to parent Image
     if (self.image_ref) |ref| {
         c.Py_DecRef(ref);
     }
-
-    python.typeOf(self_obj).*.tp_free.?(self_obj);
 }
+
+const canvas_dealloc = python.genericDealloc(CanvasObject, canvasDeinit);
 
 fn canvas_repr(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
     const self = python.safeCast(CanvasObject, self_obj);
@@ -391,7 +260,7 @@ fn canvas_fill(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) c
 
     // Parse color and fill
     const rgba = color_utils.parseColor(Rgba, @ptrCast(params.color)) catch return null;
-    canvas.fill(rgba);
+    canvas.call("fill", .{rgba});
 
     return python.none();
 }
@@ -417,7 +286,7 @@ fn canvas_draw_line(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObje
     const width_val = python.validateNonNegative(u32, params.width, "Width") catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.drawLine(p1, p2, rgba, width_val, opts);
+    canvas.call("drawLine", .{ p1, p2, rgba, width_val, opts });
 
     return python.none();
 }
@@ -452,7 +321,7 @@ fn canvas_draw_rectangle(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.P
     const width_val = python.validateNonNegative(u32, params.width, "Width") catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.drawRectangle(rect, rgba, width_val, opts);
+    canvas.call("drawRectangle", .{ rect, rgba, width_val, opts });
 
     return python.none();
 }
@@ -487,7 +356,7 @@ fn canvas_draw_polygon(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyO
     const width_val = python.validateNonNegative(u32, params.width, "Width") catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.drawPolygon(points, rgba, width_val, opts);
+    canvas.call("drawPolygon", .{ points, rgba, width_val, opts });
 
     return python.none();
 }
@@ -523,7 +392,7 @@ fn canvas_draw_circle(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyOb
     const width_val = python.validateNonNegative(u32, params.width, "Width") catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.drawCircle(center, radius, rgba, width_val, opts);
+    canvas.call("drawCircle", .{ center, radius, rgba, width_val, opts });
 
     return python.none();
 }
@@ -557,7 +426,7 @@ fn canvas_fill_rectangle(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.P
     const rgba = color_utils.parseColor(Rgba, params.color) catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.fillRectangle(rect, rgba, opts);
+    canvas.call("fillRectangle", .{ rect, rgba, opts });
 
     return python.none();
 }
@@ -644,7 +513,7 @@ fn canvas_fill_polygon(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyO
     const rgba = color_utils.parseColor(Rgba, params.color) catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.fillPolygon(points, rgba, opts) catch {
+    canvas.call("fillPolygon", .{ points, rgba, opts }) catch {
         python.setRuntimeError("Failed to fill polygon", .{});
         return null;
     };
@@ -680,7 +549,7 @@ fn canvas_fill_circle(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyOb
     const rgba = color_utils.parseColor(Rgba, params.color) catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.fillCircle(center, radius, rgba, opts);
+    canvas.call("fillCircle", .{ center, radius, rgba, opts });
 
     return python.none();
 }
@@ -719,7 +588,7 @@ fn canvas_draw_quadratic_bezier(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds
     const width_val = python.validateNonNegative(u32, params.width, "Width") catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.drawQuadraticBezier(p0, p1, p2, rgba, width_val, opts);
+    canvas.call("drawQuadraticBezier", .{ p0, p1, p2, rgba, width_val, opts });
 
     return python.none();
 }
@@ -748,7 +617,7 @@ fn canvas_draw_cubic_bezier(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*
     const width_val = python.validateNonNegative(u32, params.width, "Width") catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.drawCubicBezier(p0, p1, p2, p3, rgba, width_val, opts);
+    canvas.call("drawCubicBezier", .{ p0, p1, p2, p3, rgba, width_val, opts });
 
     return python.none();
 }
@@ -774,7 +643,7 @@ fn canvas_draw_spline_polygon(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: 
     const tension_val = python.validateRange(f32, params.tension, 0.0, 1.0, "Tension") catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.drawSplinePolygon(points, rgba, width_val, tension_val, opts);
+    canvas.call("drawSplinePolygon", .{ points, rgba, width_val, tension_val, opts });
 
     return python.none();
 }
@@ -798,7 +667,7 @@ fn canvas_fill_spline_polygon(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: 
     const tension_val = python.validateRange(f32, params.tension, 0.0, 1.0, "Tension") catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.fillSplinePolygon(points, rgba, tension_val, opts) catch {
+    canvas.call("fillSplinePolygon", .{ points, rgba, tension_val, opts }) catch {
         python.setRuntimeError("Failed to fill spline polygon", .{});
         return null;
     };
@@ -830,7 +699,7 @@ fn canvas_draw_arc(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObjec
     const width_val = python.validateNonNegative(u32, params.width, "Width") catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.drawArc(center, radius_val, start_angle_val, end_angle_val, rgba, width_val, opts) catch {
+    canvas.call("drawArc", .{ center, radius_val, start_angle_val, end_angle_val, rgba, width_val, opts }) catch {
         python.setRuntimeError("Failed to draw arc", .{});
         return null;
     };
@@ -861,7 +730,7 @@ fn canvas_fill_arc(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObjec
     const rgba = color_utils.parseColor(Rgba, params.color) catch return null;
     const opts = parseDrawOptions(params.mode, params.blending) catch return null;
 
-    canvas.fillArc(center, radius_val, start_angle_val, end_angle_val, rgba, opts) catch {
+    canvas.call("fillArc", .{ center, radius_val, start_angle_val, end_angle_val, rgba, opts }) catch {
         python.setRuntimeError("Failed to fill arc", .{});
         return null;
     };
@@ -923,7 +792,7 @@ fn canvas_draw_text(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObje
     const position = python.parse(zignal.Point(2, f32), params.position) catch return null;
     const t = TextArgs.parse(params) orelse return null;
 
-    canvas.drawText(t.text, position, t.rgba, t.font.*, t.size, t.opts) catch {
+    canvas.call("drawText", .{ t.text, position, t.rgba, t.font.*, t.size, t.opts }) catch {
         python.setRuntimeError("Failed to draw text", .{});
         return null;
     };
@@ -955,7 +824,7 @@ fn canvas_draw_text_box(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.Py
     const t = TextArgs.parse(params) orelse return null;
     const layout = parseTextLayout(params) catch return null;
 
-    canvas.drawTextBox(t.text, rect, t.rgba, t.font.*, t.size, layout, t.opts) catch {
+    canvas.call("drawTextBox", .{ t.text, rect, t.rgba, t.font.*, t.size, layout, t.opts }) catch {
         python.setRuntimeError("Failed to draw text", .{});
         return null;
     };
@@ -983,7 +852,7 @@ fn canvas_draw_text_outline(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*
     const width = python.validateNonNegative(f32, params.width, "Width") catch return null;
     const t = TextArgs.parse(params) orelse return null;
 
-    canvas.drawTextOutline(t.text, position, t.rgba, t.font.*, t.size, width, t.opts) catch {
+    canvas.call("drawTextOutline", .{ t.text, position, t.rgba, t.font.*, t.size, width, t.opts }) catch {
         python.setRuntimeError("Failed to draw text", .{});
         return null;
     };
@@ -1017,7 +886,7 @@ fn canvas_draw_text_box_outline(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds
     const t = TextArgs.parse(params) orelse return null;
     const layout = parseTextLayout(params) catch return null;
 
-    canvas.drawTextBoxOutline(t.text, rect, t.rgba, t.font.*, t.size, width, layout, t.opts) catch {
+    canvas.call("drawTextBoxOutline", .{ t.text, rect, t.rgba, t.font.*, t.size, width, layout, t.opts }) catch {
         python.setRuntimeError("Failed to draw text", .{});
         return null;
     };
