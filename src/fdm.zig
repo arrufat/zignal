@@ -104,39 +104,41 @@ pub fn FeatureDistributionMatching(comptime T: type) type {
         /// Set the target image whose distribution will be matched.
         /// This computes and stores the target statistics for reuse.
         pub fn setTarget(self: *Self, target_image: Image(T)) !void {
-            self.target_cov_u.deinit();
-
             var stats = CovarianceStats(3, f64).init();
+            var new_is_grayscale = T == u8;
 
-            // Pass 1: Accumulate statistics
-            if (T == u8) {
-                for (target_image.data) |pixel| {
-                    const v = @as(f64, pixel) / 255.0;
-                    stats.add(.{ v, v, v });
+            // Pass 1: Accumulate statistics (row-by-row to respect non-contiguous views)
+            for (0..target_image.rows) |r| {
+                const row_start = r * target_image.stride;
+                const row = target_image.data[row_start .. row_start + target_image.cols];
+                if (T == u8) {
+                    for (row) |pixel| {
+                        const v = @as(f64, pixel) / 255.0;
+                        stats.add(.{ v, v, v });
+                    }
+                } else {
+                    for (row) |pixel| {
+                        const rf = @as(f64, pixel.r) / 255.0;
+                        const gf = @as(f64, pixel.g) / 255.0;
+                        const bf = @as(f64, pixel.b) / 255.0;
+                        stats.add(.{ rf, gf, bf });
+                        if (pixel.r != pixel.g or pixel.g != pixel.b) new_is_grayscale = false;
+                    }
                 }
-                self.target_is_grayscale = true;
-            } else {
-                var is_gray = true;
-                for (target_image.data) |pixel| {
-                    const r = @as(f64, pixel.r) / 255.0;
-                    const g = @as(f64, pixel.g) / 255.0;
-                    const b = @as(f64, pixel.b) / 255.0;
-                    stats.add(.{ r, g, b });
-                    if (pixel.r != pixel.g or pixel.g != pixel.b) is_gray = false;
-                }
-                self.target_is_grayscale = is_gray;
             }
 
-            self.target_mean = stats.mean();
+            const new_mean = stats.mean();
+            var new_cov_s: [3]f64 = undefined;
+            var new_cov_u: Matrix(f64) = undefined;
 
-            if (self.target_is_grayscale) {
+            if (new_is_grayscale) {
                 // Grayscale logic: only variance matters
                 const cov = stats.varianceVector();
                 // Use the variance of the first channel (all are same) as the eigenvalue
-                self.target_cov_s = .{ cov[0], 0, 0 };
+                new_cov_s = .{ cov[0], 0, 0 };
 
                 // Initialize empty matrix for U since we won't use it
-                self.target_cov_u = Matrix(f64){ .rows = 0, .cols = 0, .items = &[_]f64{}, .allocator = self.allocator };
+                new_cov_u = Matrix(f64){ .rows = 0, .cols = 0, .items = &[_]f64{}, .allocator = self.allocator };
             } else {
                 // Color logic: Full SVD of covariance
                 var cov_matrix = try stats.covarianceMatrix(self.allocator);
@@ -152,12 +154,18 @@ pub fn FeatureDistributionMatching(comptime T: type) type {
                     return error.NotConverged;
                 }
 
-                self.target_cov_u = try Matrix(f64).fromSMatrix(self.allocator, target_svd.u);
+                new_cov_u = try Matrix(f64).fromSMatrix(self.allocator, target_svd.u);
                 for (0..3) |i| {
-                    self.target_cov_s[i] = target_svd.s.at(i, 0).*;
+                    new_cov_s[i] = target_svd.s.at(i, 0).*;
                 }
             }
 
+            // Swap in only after all fallible work succeeded so prior target state stays valid.
+            self.target_cov_u.deinit();
+            self.target_mean = new_mean;
+            self.target_cov_u = new_cov_u;
+            self.target_cov_s = new_cov_s;
+            self.target_is_grayscale = new_is_grayscale;
             self.has_target = true;
         }
 
@@ -183,23 +191,25 @@ pub fn FeatureDistributionMatching(comptime T: type) type {
             const source_img = self.source_image.?;
             var stats = CovarianceStats(3, f64).init();
 
-            // Pass 1: Compute source statistics
-            if (T == u8) {
-                for (source_img.data) |pixel| {
-                    const v = @as(f64, pixel) / 255.0;
-                    stats.add(.{ v, v, v });
-                }
-            } else {
-                if (self.target_is_grayscale) {
+            // Pass 1: Compute source statistics (row-by-row to respect non-contiguous views)
+            for (0..source_img.rows) |r| {
+                const row_start = r * source_img.stride;
+                const row = source_img.data[row_start .. row_start + source_img.cols];
+                if (T == u8) {
+                    for (row) |pixel| {
+                        const v = @as(f64, pixel) / 255.0;
+                        stats.add(.{ v, v, v });
+                    }
+                } else if (self.target_is_grayscale) {
                     // If target is grayscale, treat source as luminance for stats
-                    for (source_img.data) |pixel| {
+                    for (row) |pixel| {
                         // Using convertColor logic to get grayscale value.
                         const gray = convertColor(u8, pixel);
                         const v = @as(f64, gray) / 255.0;
                         stats.add(.{ v, v, v });
                     }
                 } else {
-                    for (source_img.data) |pixel| {
+                    for (row) |pixel| {
                         stats.add(.{
                             @as(f64, pixel.r) / 255.0,
                             @as(f64, pixel.g) / 255.0,
@@ -211,7 +221,7 @@ pub fn FeatureDistributionMatching(comptime T: type) type {
 
             const source_mean = stats.mean();
 
-            // Pass 2: Apply transformation
+            // Pass 2: Apply transformation (row-by-row to respect non-contiguous views)
             if (T == u8 or self.target_is_grayscale) {
                 // Scalar matching logic
                 const source_cov = stats.varianceVector();
@@ -219,19 +229,23 @@ pub fn FeatureDistributionMatching(comptime T: type) type {
                 const scale = if (source_var > 1e-10) @sqrt(self.target_cov_s[0] / source_var) else 1.0;
                 const offset = self.target_mean[0] - source_mean[0] * scale;
 
-                if (T == u8) {
-                    for (source_img.data) |*pixel| {
-                        const val = @as(f64, pixel.*) / 255.0;
-                        const result = clamp(val * scale + offset, 0, 1);
-                        pixel.* = @round(255.0 * result);
-                    }
-                } else {
-                    for (source_img.data) |*pixel| {
-                        // Color image, target is grayscale: convert to gray then match
-                        const val = @as(f64, convertColor(u8, pixel.*)) / 255.0;
-                        const result = clamp(val * scale + offset, 0, 1);
-                        const res_u8: u8 = @round(255.0 * result);
-                        pixel.* = .{ .r = res_u8, .g = res_u8, .b = res_u8 };
+                for (0..source_img.rows) |r| {
+                    const row_start = r * source_img.stride;
+                    const row = source_img.data[row_start .. row_start + source_img.cols];
+                    if (T == u8) {
+                        for (row) |*pixel| {
+                            const val = @as(f64, pixel.*) / 255.0;
+                            const result = clamp(val * scale + offset, 0, 1);
+                            pixel.* = @round(255.0 * result);
+                        }
+                    } else {
+                        for (row) |*pixel| {
+                            // Color image, target is grayscale: convert to gray then match
+                            const val = @as(f64, convertColor(u8, pixel.*)) / 255.0;
+                            const result = clamp(val * scale + offset, 0, 1);
+                            const res_u8: u8 = @round(255.0 * result);
+                            pixel.* = .{ .r = res_u8, .g = res_u8, .b = res_u8 };
+                        }
                     }
                 }
             } else {
@@ -291,21 +305,25 @@ pub fn FeatureDistributionMatching(comptime T: type) type {
                     bias[j] = self.target_mean[j] - sum;
                 }
 
-                // In-place update
-                for (source_img.data) |*pixel| {
-                    const r = @as(f64, pixel.r) / 255.0;
-                    const g = @as(f64, pixel.g) / 255.0;
-                    const b = @as(f64, pixel.b) / 255.0;
+                // In-place update (row-by-row to respect non-contiguous views)
+                for (0..source_img.rows) |row_idx| {
+                    const row_start = row_idx * source_img.stride;
+                    const row = source_img.data[row_start .. row_start + source_img.cols];
+                    for (row) |*pixel| {
+                        const r = @as(f64, pixel.r) / 255.0;
+                        const g = @as(f64, pixel.g) / 255.0;
+                        const b = @as(f64, pixel.b) / 255.0;
 
-                    // Apply linear transform: pixel * W + bias
-                    var res = [3]f64{ 0, 0, 0 };
-                    res[0] = r * w.at(0, 0).* + g * w.at(1, 0).* + b * w.at(2, 0).* + bias[0];
-                    res[1] = r * w.at(0, 1).* + g * w.at(1, 1).* + b * w.at(2, 1).* + bias[1];
-                    res[2] = r * w.at(0, 2).* + g * w.at(1, 2).* + b * w.at(2, 2).* + bias[2];
+                        // Apply linear transform: pixel * W + bias
+                        var res = [3]f64{ 0, 0, 0 };
+                        res[0] = r * w.at(0, 0).* + g * w.at(1, 0).* + b * w.at(2, 0).* + bias[0];
+                        res[1] = r * w.at(0, 1).* + g * w.at(1, 1).* + b * w.at(2, 1).* + bias[1];
+                        res[2] = r * w.at(0, 2).* + g * w.at(1, 2).* + b * w.at(2, 2).* + bias[2];
 
-                    pixel.r = @round(255.0 * clamp(res[0], 0, 1));
-                    pixel.g = @round(255.0 * clamp(res[1], 0, 1));
-                    pixel.b = @round(255.0 * clamp(res[2], 0, 1));
+                        pixel.r = @round(255.0 * clamp(res[0], 0, 1));
+                        pixel.g = @round(255.0 * clamp(res[1], 0, 1));
+                        pixel.b = @round(255.0 * clamp(res[2], 0, 1));
+                    }
                 }
             }
         }
@@ -600,4 +618,163 @@ test "FeatureDistributionMatching.update: error handling" {
     defer source_img.deinit(allocator);
     try fdm.setSource(source_img);
     try fdm.update(); // Should succeed
+}
+
+test "FeatureDistributionMatching.match: respects sub-image views" {
+    const Rectangle = @import("geometry.zig").Rectangle;
+    const allocator = testing.allocator;
+    const rect: Rectangle(u32) = .init(6, 8, 14, 16);
+
+    // RGB view vs contiguous copy
+    {
+        var source_img: Image(Rgb) = try .init(allocator, 32, 32);
+        defer source_img.deinit(allocator);
+        var target_img: Image(Rgb) = try .init(allocator, 32, 32);
+        defer target_img.deinit(allocator);
+
+        const sentinel_src: Rgb = .{ .r = 12, .g = 34, .b = 56 };
+        const sentinel_dst: Rgb = .{ .r = 250, .g = 240, .b = 230 };
+        for (0..32) |r| {
+            for (0..32) |col| {
+                const inside = r >= rect.t and r < rect.b and col >= rect.l and col < rect.r;
+                if (inside) {
+                    source_img.at(r, col).* = .{
+                        .r = @intCast(60 + (col * 13) % 80),
+                        .g = @intCast(80 + (r * 17) % 70),
+                        .b = @intCast(40 + ((r + col) * 11) % 90),
+                    };
+                    target_img.at(r, col).* = .{
+                        .r = @intCast(120 + (col * 7) % 90),
+                        .g = @intCast(50 + (r * 19) % 100),
+                        .b = @intCast(90 + ((r + col) * 5) % 80),
+                    };
+                } else {
+                    source_img.at(r, col).* = sentinel_src;
+                    target_img.at(r, col).* = sentinel_dst;
+                }
+            }
+        }
+
+        var src_contig = try source_img.view(rect).dupe(allocator);
+        defer src_contig.deinit(allocator);
+        var dst_contig = try target_img.view(rect).dupe(allocator);
+        defer dst_contig.deinit(allocator);
+
+        var ref_fdm: FeatureDistributionMatching(Rgb) = .init(allocator);
+        defer ref_fdm.deinit();
+        try ref_fdm.match(src_contig, dst_contig);
+
+        var view_fdm: FeatureDistributionMatching(Rgb) = .init(allocator);
+        defer view_fdm.deinit();
+        try view_fdm.match(source_img.view(rect), target_img.view(rect));
+
+        for (0..32) |r| {
+            for (0..32) |col| {
+                const inside = r >= rect.t and r < rect.b and col >= rect.l and col < rect.r;
+                if (inside) {
+                    try expectEqual(src_contig.at(r - rect.t, col - rect.l).*, source_img.at(r, col).*);
+                } else {
+                    try expectEqual(sentinel_src, source_img.at(r, col).*);
+                }
+            }
+        }
+    }
+
+    // Grayscale view vs contiguous copy
+    {
+        var source_img: Image(u8) = try .init(allocator, 32, 32);
+        defer source_img.deinit(allocator);
+        var target_img: Image(u8) = try .init(allocator, 32, 32);
+        defer target_img.deinit(allocator);
+
+        for (0..32) |r| {
+            for (0..32) |col| {
+                const inside = r >= rect.t and r < rect.b and col >= rect.l and col < rect.r;
+                if (inside) {
+                    source_img.at(r, col).* = @intCast(20 + ((r * 7 + col * 11) % 60));
+                    target_img.at(r, col).* = @intCast(120 + ((r * 5 + col * 13) % 80));
+                } else {
+                    source_img.at(r, col).* = 3;
+                    target_img.at(r, col).* = 252;
+                }
+            }
+        }
+
+        var src_contig = try source_img.view(rect).dupe(allocator);
+        defer src_contig.deinit(allocator);
+        var dst_contig = try target_img.view(rect).dupe(allocator);
+        defer dst_contig.deinit(allocator);
+
+        var ref_fdm: FeatureDistributionMatching(u8) = .init(allocator);
+        defer ref_fdm.deinit();
+        try ref_fdm.match(src_contig, dst_contig);
+
+        var view_fdm: FeatureDistributionMatching(u8) = .init(allocator);
+        defer view_fdm.deinit();
+        try view_fdm.match(source_img.view(rect), target_img.view(rect));
+
+        for (0..32) |r| {
+            for (0..32) |col| {
+                const inside = r >= rect.t and r < rect.b and col >= rect.l and col < rect.r;
+                if (inside) {
+                    try expectEqual(src_contig.at(r - rect.t, col - rect.l).*, source_img.at(r, col).*);
+                } else {
+                    try expectEqual(@as(u8, 3), source_img.at(r, col).*);
+                }
+            }
+        }
+    }
+}
+
+test "FeatureDistributionMatching.setTarget: preserves state on allocation failure" {
+    const allocator = testing.allocator;
+    var failing = std.testing.FailingAllocator.init(allocator, .{});
+
+    var target_1: Image(Rgb) = try .init(allocator, 8, 8);
+    defer target_1.deinit(allocator);
+    var target_2: Image(Rgb) = try .init(allocator, 8, 8);
+    defer target_2.deinit(allocator);
+    var source: Image(Rgb) = try .init(allocator, 8, 8);
+    defer source.deinit(allocator);
+
+    for (0..target_1.data.len) |i| {
+        target_1.data[i] = .{
+            .r = @intCast(20 + (i * 11) % 60),
+            .g = @intCast(40 + (i * 7) % 50),
+            .b = @intCast(60 + (i * 13) % 40),
+        };
+        target_2.data[i] = .{
+            .r = @intCast(150 + (i * 5) % 60),
+            .g = @intCast(130 + (i * 9) % 50),
+            .b = @intCast(110 + (i * 17) % 40),
+        };
+        source.data[i] = .{
+            .r = @intCast(30 + (i * 3) % 90),
+            .g = @intCast(50 + (i * 5) % 80),
+            .b = @intCast(70 + (i * 7) % 70),
+        };
+    }
+
+    var fdm: FeatureDistributionMatching(Rgb) = .init(failing.allocator());
+    defer fdm.deinit();
+
+    try fdm.setTarget(target_1);
+    const saved_mean = fdm.target_mean;
+
+    // Fail 1st allocation (covarianceMatrix)
+    failing.fail_index = failing.alloc_index;
+    try testing.expectError(error.OutOfMemory, fdm.setTarget(target_2));
+    try expectEqual(true, fdm.has_target);
+    try expectEqual(saved_mean, fdm.target_mean);
+
+    // Fail 2nd allocation (fromSMatrix)
+    failing.fail_index = failing.alloc_index + 1;
+    try testing.expectError(error.OutOfMemory, fdm.setTarget(target_2));
+    try expectEqual(true, fdm.has_target);
+    try expectEqual(saved_mean, fdm.target_mean);
+
+    // Re-enable allocations and verify existing target still works cleanly
+    failing.fail_index = std.math.maxInt(usize);
+    try fdm.setSource(source);
+    try fdm.update();
 }
