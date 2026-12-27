@@ -19,17 +19,6 @@ const validateColorComponent = @import("color_registry.zig").validateColorCompon
 
 const Rgba = zignal.Rgba(u8);
 
-/// Builds the docstring of a `to_<space>` conversion method from the target type name.
-pub fn getConversionMethodDoc(comptime TargetColorType: type) []const u8 {
-    const type_name = @typeName(TargetColorType);
-    if (comptime std.mem.lastIndexOf(u8, type_name, ".")) |dot_index| {
-        const color_space = comptime type_name[dot_index + 1 ..];
-        return comptime "Convert to `" ++ color_space ++ "` color space.";
-    } else {
-        @compileError("Expected zignal.ColorName format, got: " ++ type_name);
-    }
-}
-
 /// Generates a Python type for a Zig color struct, with property getters, setters, and validation.
 pub fn ColorBinding(comptime ZigColorType: type) type {
     const name = comptime getSimpleTypeName(ZigColorType);

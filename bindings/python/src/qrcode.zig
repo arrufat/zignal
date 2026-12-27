@@ -181,10 +181,10 @@ fn qrcode_encode(self: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
         return null;
     }
 
-    var ec_level = qrcode.EncodeOptions.default.ec_level;
-    if (params.ec_level != null and params.ec_level != c.Py_None()) {
-        ec_level = enum_utils.pyToEnum(qrcode.EcLevel, params.ec_level.?) catch return null;
-    }
+    const ec_level = enum_utils.pyToEnumOpt(qrcode.EcLevel, params.ec_level, .{
+        .missing = qrcode.EncodeOptions.default.ec_level,
+        .none = qrcode.EncodeOptions.default.ec_level,
+    }) catch return null;
     var version: ?u8 = null;
     if (params.version != null and params.version != c.Py_None()) {
         const value = python.parse(c_long, params.version.?) catch return null;
@@ -268,11 +268,7 @@ fn qrcode_decode(self: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject) cal
         return null;
     };
     if (result.corners) |corners| {
-        obj.corners = python.listFromSliceCustom(zignal.Point(2, f32), &corners, struct {
-            fn toPythonTuple(corner: zignal.Point(2, f32), _: usize) ?*c.PyObject {
-                return python.create(corner);
-            }
-        }.toPythonTuple) orelse {
+        obj.corners = python.listFromSlice(zignal.Point(2, f32), &corners) orelse {
             c.Py_DecRef(py_obj);
             return null;
         };

@@ -8,7 +8,7 @@ const MotionBlur = zignal.image.MotionBlur;
 
 const moveImageToPython = @import("../image.zig").moveImageToPython;
 const ImageObject = @import("../image.zig").ImageObject;
-const getImageType = @import("../image.zig").getImageType;
+const ImageType = &@import("../image.zig").ImageType;
 const enum_utils = @import("../enum_utils.zig");
 const colormaps = @import("../colormaps.zig");
 const python = @import("../python.zig");
@@ -1075,8 +1075,7 @@ pub fn image_blend(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObjec
         inline else => |base_img| base_img.blend(overlay_img, blend_mode),
     }
 
-    c.Py_IncRef(c.Py_None());
-    return c.Py_None();
+    return python.none();
 }
 
 pub const image_composite_doc =
@@ -1123,13 +1122,12 @@ pub fn image_composite(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyO
     };
     base_img.composite(overlay_img, op);
 
-    c.Py_IncRef(c.Py_None());
-    return c.Py_None();
+    return python.none();
 }
 
 /// Returns `overlay_obj` as an RGBA image of the given size, setting a Python error otherwise.
 fn rgbaOverlay(rows: usize, cols: usize, overlay_obj: ?*c.PyObject) ?Image(zignal.Rgba(u8)) {
-    if (c.PyObject_IsInstance(overlay_obj, @ptrCast(getImageType())) <= 0) {
+    if (c.PyObject_IsInstance(overlay_obj, @ptrCast(ImageType)) <= 0) {
         c.PyErr_SetString(c.PyExc_TypeError, "overlay must be an Image object");
         return null;
     }

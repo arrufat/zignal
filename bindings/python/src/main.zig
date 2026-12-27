@@ -82,6 +82,8 @@ pub export fn PyInit__zignal() ?*c.PyObject {
         .{ .name = "QrDecodeResult", .ty = @ptrCast(&qrcode.QrDecodeResultType) },
         .{ .name = "PixelIterator", .ty = @ptrCast(&pixel_iterator.PixelIteratorType) },
         .{ .name = "RunningStats", .ty = @ptrCast(&running_stats.RunningStatsType) },
+        .{ .name = "MotionBlur", .ty = @ptrCast(&motion_blur.MotionBlurType) },
+        .{ .name = "Colormap", .ty = @ptrCast(&colormaps.ColormapType) },
     };
 
     inline for (type_table) |entry| {
@@ -116,24 +118,6 @@ pub export fn PyInit__zignal() ?*c.PyObject {
     };
 
     // ========================================================================
-    // Image Processing & Analysis
-    // ========================================================================
-
-    // Register MotionBlur classes
-    motion_blur.registerMotionBlur(@ptrCast(m)) catch |err| {
-        std.log.err("Failed to register MotionBlur: {}", .{err});
-        c.Py_DecRef(m);
-        return null;
-    };
-
-    // Register Colormap classes
-    colormaps.registerColormap(@ptrCast(m)) catch |err| {
-        std.log.err("Failed to register Colormap: {}", .{err});
-        c.Py_DecRef(m);
-        return null;
-    };
-
-    // ========================================================================
     // Internal Types (not exposed in public API)
     // ========================================================================
 
@@ -163,5 +147,3 @@ pub export fn PyInit__zignal() ?*c.PyObject {
 
     return m;
 }
-
-pub fn main() void {}

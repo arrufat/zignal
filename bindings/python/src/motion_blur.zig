@@ -268,27 +268,7 @@ pub const motion_blur_doc =
     \\```
 ;
 
-var motion_blur_methods = [_]c.PyMethodDef{
-    .{
-        .ml_name = "linear",
-        .ml_meth = @ptrCast(&motion_blur_linear),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
-        .ml_doc = "Create linear motion blur configuration.\n\nArgs:\n    angle: Blur angle in radians (0 = horizontal)\n    distance: Blur distance in pixels",
-    },
-    .{
-        .ml_name = "radial_zoom",
-        .ml_meth = @ptrCast(&motion_blur_radial_zoom),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
-        .ml_doc = "Create radial zoom blur configuration.\n\nArgs:\n    center: Normalized center (x, y), default (0.5, 0.5)\n    strength: Blur strength (0.0-1.0), default 0.5",
-    },
-    .{
-        .ml_name = "radial_spin",
-        .ml_meth = @ptrCast(&motion_blur_radial_spin),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
-        .ml_doc = "Create radial spin blur configuration.\n\nArgs:\n    center: Normalized center (x, y), default (0.5, 0.5)\n    strength: Blur strength (0.0-1.0), default 0.5",
-    },
-    .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
-};
+var motion_blur_methods = python.toPyMethodDefArray(&motion_blur_methods_metadata);
 
 var motion_blur_getset = python.toPyGetSetDefArray(&motion_blur_properties_metadata);
 
@@ -346,21 +326,27 @@ pub const motion_blur_properties_metadata = [_]python.PropertyWithMetadata{
     },
 };
 
-pub const motion_blur_methods_metadata = [_]stub_metadata.MethodInfo{
+pub const motion_blur_methods_metadata = [_]python.MethodWithMetadata{
     .{
         .name = "linear",
+        .meth = @ptrCast(&motion_blur_linear),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "angle: float, distance: int",
         .returns = "MotionBlur",
         .doc = "Create linear motion blur configuration.",
     },
     .{
         .name = "radial_zoom",
+        .meth = @ptrCast(&motion_blur_radial_zoom),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "center: tuple[float, float] = (0.5, 0.5), strength: float = 0.5",
         .returns = "MotionBlur",
         .doc = "Create radial zoom blur configuration.",
     },
     .{
         .name = "radial_spin",
+        .meth = @ptrCast(&motion_blur_radial_spin),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_STATIC,
         .params = "center: tuple[float, float] = (0.5, 0.5), strength: float = 0.5",
         .returns = "MotionBlur",
         .doc = "Create radial spin blur configuration.",
@@ -375,16 +361,3 @@ pub const motion_blur_special_methods_metadata = [_]stub_metadata.MethodInfo{
         .doc = null,
     },
 };
-
-/// Registers the MotionBlur type with the module.
-pub fn registerMotionBlur(module: *c.PyObject) !void {
-    if (c.PyType_Ready(&MotionBlurType) < 0) {
-        return error.TypeInitFailed;
-    }
-
-    c.Py_IncRef(@ptrCast(&MotionBlurType));
-    if (c.PyModule_AddObject(module, "MotionBlur", @ptrCast(&MotionBlurType)) < 0) {
-        c.Py_DecRef(@ptrCast(&MotionBlurType));
-        return error.ModuleAddFailed;
-    }
-}

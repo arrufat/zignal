@@ -3,7 +3,6 @@
 const std = @import("std");
 
 const zignal = @import("zignal");
-pub const Canvas = zignal.Canvas;
 const DrawMode = zignal.canvas.DrawMode;
 const DrawOptions = zignal.canvas.DrawOptions;
 const Blending = zignal.Blending;
@@ -15,7 +14,6 @@ const enum_utils = @import("enum_utils.zig");
 const PyImage = @import("PyImage.zig");
 const python = @import("python.zig");
 const allocator = python.allocator;
-pub const registerType = python.register;
 const c = python.c;
 const stub_metadata = @import("stub_metadata.zig");
 
@@ -24,13 +22,12 @@ const Rgb = zignal.Rgb(u8);
 /// A canvas variant over the PyImage pixel formats.
 pub const PyCanvas = struct {
     pub const Variant = union(PyImage.DType) {
-        gray: Canvas(u8),
-        rgb: Canvas(Rgb),
-        rgba: Canvas(Rgba),
+        gray: zignal.Canvas(u8),
+        rgb: zignal.Canvas(Rgb),
+        rgba: zignal.Canvas(Rgba),
     };
 
     data: Variant,
-    allocator: std.mem.Allocator,
 
     const Self = @This();
 
@@ -38,11 +35,10 @@ pub const PyCanvas = struct {
     pub fn initFromPyImage(alloc: std.mem.Allocator, py_image: *PyImage) Self {
         return .{
             .data = switch (py_image.data) {
-                .gray => |img| .{ .gray = Canvas(u8).init(alloc, img) },
-                .rgb => |img| .{ .rgb = Canvas(Rgb).init(alloc, img) },
-                .rgba => |img| .{ .rgba = Canvas(Rgba).init(alloc, img) },
+                .gray => |img| .{ .gray = zignal.Canvas(u8).init(alloc, img) },
+                .rgb => |img| .{ .rgb = zignal.Canvas(Rgb).init(alloc, img) },
+                .rgba => |img| .{ .rgba = zignal.Canvas(Rgba).init(alloc, img) },
             },
-            .allocator = alloc,
         };
     }
 
@@ -195,15 +191,6 @@ pub const PyCanvas = struct {
                 inline else => |img| canvas.drawImage(img, position, source_rect, blend_mode),
             },
         }
-    }
-
-    /// Dispatches an operation to the underlying canvas variant.
-    pub fn dispatch(self: *Self, ctx: anytype, comptime func: anytype) @TypeOf(@call(.auto, func, .{@as(*Canvas(u8), undefined)} ++ ctx)) {
-        return switch (self.data) {
-            .gray => |*cv| @call(.auto, func, .{cv} ++ ctx),
-            .rgb => |*cv| @call(.auto, func, .{cv} ++ ctx),
-            .rgba => |*cv| @call(.auto, func, .{cv} ++ ctx),
-        };
     }
 };
 

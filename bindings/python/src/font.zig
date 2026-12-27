@@ -321,7 +321,7 @@ pub const font_methods_metadata = [_]python.MethodWithMetadata{
         .meth = @ptrCast(&font_load),
         .flags = c.METH_VARARGS | c.METH_KEYWORDS | c.METH_CLASS,
         .doc = font_load_doc,
-        .params = "cls, path: str",
+        .params = "cls, path: str, face: int = 0",
         .returns = "Font",
     },
     .{

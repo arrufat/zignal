@@ -5,7 +5,6 @@ const ConvexHull = zignal.geometry.ConvexHull(f64);
 const Point2F = zignal.Point(2, f64);
 
 const python = @import("python.zig");
-pub const registerType = python.register;
 const c = python.c;
 const stub_metadata = @import("stub_metadata.zig");
 
@@ -68,11 +67,7 @@ fn convex_hull_repr(self_obj: ?*c.PyObject) callconv(.c) ?*c.PyObject {
 
 /// Converts a slice of Point2F to a Python list of tuples.
 fn convertHullToPython(points: []const Point2F) ?*c.PyObject {
-    return python.listFromSliceCustom(Point2F, points, struct {
-        fn toPythonTuple(point: Point2F, _: usize) ?*c.PyObject {
-            return python.create(point);
-        }
-    }.toPythonTuple);
+    return python.listFromSlice(Point2F, points);
 }
 
 // Instance methods

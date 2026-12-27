@@ -9,7 +9,7 @@ const Blending = zignal.Blending;
 const enum_utils = @import("../enum_utils.zig");
 const moveImageToPython = @import("../image.zig").moveImageToPython;
 const ImageObject = @import("../image.zig").ImageObject;
-const getImageType = @import("../image.zig").getImageType;
+const ImageType = &@import("../image.zig").ImageType;
 const python = @import("../python.zig");
 const allocator = python.allocator;
 const c = python.c;
@@ -714,7 +714,7 @@ pub fn image_insert(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObje
     const blend_obj = params.blend_mode;
 
     // Check if source is an Image object
-    if (c.PyObject_IsInstance(source_obj, @ptrCast(getImageType())) <= 0) {
+    if (c.PyObject_IsInstance(source_obj, @ptrCast(ImageType)) <= 0) {
         python.setTypeError("Image object", source_obj);
         return null;
     }
@@ -809,7 +809,5 @@ pub fn image_insert(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObje
             }
         },
     }
-    const none = c.Py_None();
-    c.Py_IncRef(none);
-    return none;
+    return python.none();
 }

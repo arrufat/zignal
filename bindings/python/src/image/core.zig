@@ -12,7 +12,7 @@ const color_bindings = @import("../color.zig");
 const parseColorTo = @import("../color_utils.zig").parseColor;
 const moveImageToPython = @import("../image.zig").moveImageToPython;
 const ImageObject = @import("../image.zig").ImageObject;
-const getImageType = @import("../image.zig").getImageType;
+const ImageType = &@import("../image.zig").ImageType;
 const PyImageMod = @import("../PyImage.zig");
 const PyImage = PyImageMod.PyImage;
 const python = @import("../python.zig");
@@ -619,7 +619,7 @@ pub fn image_psnr(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
     // Validate it's an Image object
-    if (c.PyObject_IsInstance(params.other, @ptrCast(getImageType())) <= 0) {
+    if (c.PyObject_IsInstance(params.other, @ptrCast(ImageType)) <= 0) {
         python.setTypeError("Image", params.other);
         return null;
     }
@@ -686,7 +686,7 @@ pub fn image_ssim(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: ?*c.PyObject
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    if (c.PyObject_IsInstance(params.other, @ptrCast(getImageType())) <= 0) {
+    if (c.PyObject_IsInstance(params.other, @ptrCast(ImageType)) <= 0) {
         python.setTypeError("Image", params.other);
         return null;
     }
@@ -750,7 +750,7 @@ pub fn image_mean_pixel_error(self_obj: ?*c.PyObject, args: ?*c.PyObject, kwds: 
     var params: Params = undefined;
     python.parseArgs(Params, args, kwds, &params) catch return null;
 
-    if (c.PyObject_IsInstance(params.other, @ptrCast(getImageType())) <= 0) {
+    if (c.PyObject_IsInstance(params.other, @ptrCast(ImageType)) <= 0) {
         python.setTypeError("Image", params.other);
         return null;
     }

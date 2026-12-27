@@ -2464,6 +2464,30 @@ pub const matrix_special_methods_metadata = [_]stub_metadata.MethodInfo{
         .returns = "Matrix",
         .doc = "Unary negation",
     },
+    .{
+        .name = "__iadd__",
+        .params = "self, other: Matrix | float",
+        .returns = "Matrix",
+        .doc = "In-place element-wise addition or scalar offset",
+    },
+    .{
+        .name = "__isub__",
+        .params = "self, other: Matrix | float",
+        .returns = "Matrix",
+        .doc = "In-place element-wise subtraction or scalar offset",
+    },
+    .{
+        .name = "__imul__",
+        .params = "self, other: Matrix | float",
+        .returns = "Matrix",
+        .doc = "In-place element-wise multiplication or scalar multiplication",
+    },
+    .{
+        .name = "__itruediv__",
+        .params = "self, other: float",
+        .returns = "Matrix",
+        .doc = "In-place scalar division",
+    },
 };
 
 pub var MatrixType = python.buildTypeObject(.{

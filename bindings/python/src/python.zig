@@ -177,13 +177,6 @@ pub fn parse(comptime T: type, py_obj: ?*c.PyObject) !T {
             if (T == zignal.Rectangle(i32)) return parseRectangle(i32, py_obj);
             if (T == zignal.Rectangle(u32)) return parseRectangle(u32, py_obj);
             if (T == zignal.Rectangle(usize)) return parseRectangle(usize, py_obj);
-
-            // ArrayList(T)
-            if (@hasField(T, "items") and @hasField(T, "capacity") and @hasField(T, "allocator")) {
-                const Slice = @FieldType(T, "items");
-                const Child = @typeInfo(Slice).pointer.child;
-                return toArrayList(Child, py_obj);
-            }
         },
         .pointer => |ptr| {
             if (ptr.size == .slice) {
@@ -248,7 +241,7 @@ pub fn buildPixelTuple(row: usize, col: usize, pixel_obj: ?*c.PyObject) ?*c.PyOb
 
 /// Builds a field getter function pointer for a Python-exposed struct.
 /// The returned pointer matches Python's `getter` signature and uses
-/// `convertToPython` to return a new Python object for the field value.
+/// `create` to return a new Python object for the field value.
 pub fn getterForField(comptime Obj: type, comptime field_name: []const u8) *const anyopaque {
     const Gen = struct {
         fn get(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.PyObject {
@@ -259,84 +252,6 @@ pub fn getterForField(comptime Obj: type, comptime field_name: []const u8) *cons
         }
     };
     return @ptrCast(&Gen.get);
-}
-
-/// Generates a PyGetSetDef array for simple field-backed properties.
-/// - Obj: the Python object struct type (e.g., RectangleObject)
-/// - field_names: comptime list of field names to expose (e.g., &.{"left", "top"})
-/// Returns an array with a trailing sentinel entry.
-pub fn autoGetSet(
-    comptime Obj: type,
-    comptime field_names: []const []const u8,
-) [field_names.len + 1]c.PyGetSetDef {
-    comptime {
-        var defs: [field_names.len + 1]c.PyGetSetDef = undefined;
-        for (field_names, 0..) |fname, i| {
-            defs[i] = .{
-                .name = fname.ptr,
-                .get = @ptrCast(@alignCast(getterForField(Obj, fname))),
-                .set = null,
-                .doc = null,
-                .closure = null,
-            };
-        }
-        defs[field_names.len] = .{ .name = null, .get = null, .set = null, .doc = null, .closure = null };
-        return defs;
-    }
-}
-
-/// Creates a PyGetSetDef array with auto-generated field getters plus custom entries.
-/// Avoids manual array copying when combining `autoGetSet` with custom getters.
-/// - Obj: the Python object struct type
-/// - field_names: comptime list of field names to auto-generate getters for
-/// - custom: comptime array of custom PyGetSetDef entries (without sentinel)
-/// Returns a combined array with auto-generated + custom + sentinel.
-///
-/// Example usage:
-/// ```zig
-/// const getset = python.autoGetSetCustom(
-///     RectangleObject,
-///     &.{ "left", "top", "right", "bottom" },
-///     &[_]c.PyGetSetDef{
-///         .{
-///             .name = "width",
-///             .get = @ptrCast(&rectangle_get_width),
-///             .set = null,
-///             .doc = "Width",
-///             .closure = null,
-///         },
-///     },
-/// );
-/// ```
-pub fn autoGetSetCustom(
-    comptime Obj: type,
-    comptime field_names: []const []const u8,
-    comptime custom: []const c.PyGetSetDef,
-) [field_names.len + custom.len + 1]c.PyGetSetDef {
-    comptime {
-        var result: [field_names.len + custom.len + 1]c.PyGetSetDef = undefined;
-
-        // Add auto-generated field getters
-        for (field_names, 0..) |fname, i| {
-            result[i] = .{
-                .name = fname.ptr,
-                .get = @ptrCast(@alignCast(getterForField(Obj, fname))),
-                .set = null,
-                .doc = null,
-                .closure = null,
-            };
-        }
-
-        // Add custom getters
-        for (custom, 0..) |custom_def, i| {
-            result[field_names.len + i] = custom_def;
-        }
-
-        // Add sentinel
-        result[field_names.len + custom.len] = .{ .name = null, .get = null, .set = null, .doc = null, .closure = null };
-
-        return result;
-    }
 }
 
 /// Builds a getter that returns an optional field: the field value if Predicate(self) is true,
@@ -389,7 +304,7 @@ pub fn getterOptionalPtr(
 
 /// Builds a getter that packs two fields into a tuple when Predicate(self) is true,
 /// otherwise returns Python None. Uses Py_BuildValue with (NN) and steals references
-/// of the intermediate objects created via convertToPython.
+/// of the intermediate objects created via `create`.
 pub fn getterTuple2FieldsWhere(
     comptime Obj: type,
     comptime field0: []const u8,
@@ -499,52 +414,6 @@ pub const ConversionError = error{
     float_out_of_range,
     unsupported_type,
 };
-
-/// Converts a Python sequence (list/tuple) to a Zig ArrayList(T).
-///
-/// Arguments:
-/// - T: The target element type.
-/// - seq_obj: A Python object implementing the sequence protocol (list, tuple).
-///
-/// Returns:
-/// - A std.ArrayList(T) containing the converted elements.
-/// - The caller owns the memory and is responsible for calling `deinit()` on the returned list.
-///
-/// Errors:
-/// - error.InvalidType: If `seq_obj` is null or not a sequence.
-/// - error.PythonError: If a Python C-API call fails (e.g., getting an item).
-/// - error.OutOfMemory: If memory allocation fails.
-/// - ConversionError: If an element cannot be converted to type T.
-fn toArrayList(comptime T: type, seq_obj: ?*c.PyObject) !std.ArrayList(T) {
-    if (seq_obj == null) {
-        c.PyErr_SetString(c.PyExc_TypeError, "Expected a sequence, got None");
-        return error.InvalidType;
-    }
-
-    if (c.PySequence_Check(seq_obj) == 0) {
-        c.PyErr_SetString(c.PyExc_TypeError, "Expected a sequence (list or tuple)");
-        return error.InvalidType;
-    }
-
-    const size = c.PySequence_Size(seq_obj);
-    if (size < 0) return error.PythonError;
-
-    var list = std.ArrayList(T).init(allocator);
-    errdefer list.deinit();
-    try list.ensureTotalCapacity(@intCast(size));
-
-    for (0..@intCast(size)) |i| {
-        const val = blk: {
-            const item = c.PySequence_GetItem(seq_obj, @intCast(i)); // New reference
-            if (item == null) return error.PythonError;
-            defer c.Py_DecRef(item);
-            break :blk try parse(T, item);
-        };
-        list.appendAssumeCapacity(val);
-    }
-
-    return list;
-}
 
 /// Converts a Python object to a Zig type, with optional custom validation.
 pub fn convertWithValidation(
@@ -1260,6 +1129,21 @@ pub fn unwrap(comptime ObjectType: type, comptime field_name: []const u8, self_o
     return null;
 }
 
+/// Verifies `py_obj` is an instance of `type_obj` and unwraps its optional pointer `field_name`.
+pub fn unwrapInstance(
+    comptime ObjectType: type,
+    type_obj: *c.PyTypeObject,
+    comptime field_name: []const u8,
+    py_obj: ?*c.PyObject,
+    name: []const u8,
+) ?std.meta.Child(@TypeOf(@field(@as(ObjectType, undefined), field_name))) {
+    if (c.PyObject_IsInstance(py_obj, @ptrCast(type_obj)) != 1) {
+        setTypeError(name, py_obj);
+        return null;
+    }
+    return unwrap(ObjectType, field_name, py_obj, name);
+}
+
 // ============================================================================
 // Safe Casting Helpers
 // ============================================================================
@@ -1268,14 +1152,6 @@ pub fn unwrap(comptime ObjectType: type, comptime field_name: []const u8, self_o
 /// Use when the object is known non-null (e.g. `self` in methods).
 pub fn safeCast(comptime T: type, obj: ?*c.PyObject) *T {
     return @ptrCast(@alignCast(obj.?));
-}
-
-/// Casts a Python object to a specific type. Returns error.NullPointer if the object is null.
-pub fn safeCastChecked(comptime T: type, obj: ?*c.PyObject) !*T {
-    if (obj) |o| {
-        return @ptrCast(@alignCast(o));
-    }
-    return error.NullPointer;
 }
 
 // ============================================================================
@@ -1461,28 +1337,14 @@ pub fn listFromSliceCustom(
     return list;
 }
 
-/// Converts a slice of known type into a Python list using built-in converters.
-/// Currently supports floating-point and integer slices; extend the switch to add more types.
+/// Converts a slice into a Python list using `create` for each element.
 pub fn listFromSlice(comptime T: type, slice: []const T) ?*c.PyObject {
-    return switch (@typeInfo(T)) {
-        .float => blk: {
-            const Converter = struct {
-                fn convert(value: T, _: usize) ?*c.PyObject {
-                    return create(value);
-                }
-            };
-            break :blk listFromSliceCustom(T, slice, Converter.convert);
-        },
-        .int => blk: {
-            const Converter = struct {
-                fn convert(value: T, _: usize) ?*c.PyObject {
-                    return create(value);
-                }
-            };
-            break :blk listFromSliceCustom(T, slice, Converter.convert);
-        },
-        else => @compileError("listFromSlice for type " ++ @typeName(T) ++ " requires a custom converter overload"),
+    const Converter = struct {
+        fn convert(value: T, _: usize) ?*c.PyObject {
+            return create(value);
+        }
     };
+    return listFromSliceCustom(T, slice, Converter.convert);
 }
 
 // ============================================================================
@@ -1513,14 +1375,7 @@ pub const PropertyWithMetadata = struct {
 };
 
 /// Module-level function definition with stub metadata.
-pub const FunctionWithMetadata = struct {
-    name: []const u8,
-    meth: *const anyopaque,
-    flags: c_int,
-    doc: []const u8,
-    params: []const u8,
-    returns: []const u8,
-};
+pub const FunctionWithMetadata = MethodWithMetadata;
 
 /// Converts an array of MethodWithMetadata to a PyMethodDef array at compile time.
 pub fn toPyMethodDefArray(
@@ -1575,26 +1430,4 @@ pub fn toPyGetSetDefArray(
 }
 
 /// Converts an array of FunctionWithMetadata to a PyMethodDef array at compile time.
-pub fn functionsToPyMethodDefArray(
-    comptime funcs: []const FunctionWithMetadata,
-) [funcs.len + 1]c.PyMethodDef {
-    comptime {
-        var result: [funcs.len + 1]c.PyMethodDef = undefined;
-        for (funcs, 0..) |f, i| {
-            result[i] = .{
-                .ml_name = f.name.ptr,
-                .ml_meth = @ptrCast(@alignCast(f.meth)),
-                .ml_flags = f.flags,
-                .ml_doc = f.doc.ptr,
-            };
-        }
-        // Sentinel value
-        result[funcs.len] = .{
-            .ml_name = null,
-            .ml_meth = null,
-            .ml_flags = 0,
-            .ml_doc = null,
-        };
-        return result;
-    }
-}
+pub const functionsToPyMethodDefArray = toPyMethodDefArray;

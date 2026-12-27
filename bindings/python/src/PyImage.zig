@@ -24,10 +24,6 @@ pub const Ownership = enum { owned, borrowed };
 data: Variant,
 ownership: Ownership = .owned,
 
-pub fn initRgba(image: Image(Rgba)) PyImage {
-    return .{ .data = .{ .rgba = image } };
-}
-
 pub fn deinit(self: *PyImage, allocator: std.mem.Allocator) void {
     if (self.ownership == .owned) {
         switch (self.data) {

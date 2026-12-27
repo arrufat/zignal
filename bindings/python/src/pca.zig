@@ -556,74 +556,8 @@ fn pca_get_dim(self_obj: ?*c.PyObject, closure: ?*anyopaque) callconv(.c) ?*c.Py
     return python.create(pca.dim);
 }
 
-// Method definitions
-var PCAMethods = [_]c.PyMethodDef{
-    c.PyMethodDef{
-        .ml_name = "fit",
-        .ml_meth = @ptrCast(&pca_fit),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS,
-        .ml_doc = pca_fit_doc,
-    },
-    c.PyMethodDef{
-        .ml_name = "project",
-        .ml_meth = @ptrCast(&pca_project),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS,
-        .ml_doc = pca_project_doc,
-    },
-    c.PyMethodDef{
-        .ml_name = "transform",
-        .ml_meth = @ptrCast(&pca_transform),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS,
-        .ml_doc = pca_transform_doc,
-    },
-    c.PyMethodDef{
-        .ml_name = "reconstruct",
-        .ml_meth = @ptrCast(&pca_reconstruct),
-        .ml_flags = c.METH_VARARGS | c.METH_KEYWORDS,
-        .ml_doc = pca_reconstruct_doc,
-    },
-    c.PyMethodDef{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
-};
-
-// Property definitions
-var PCAGetSet = [_]c.PyGetSetDef{
-    c.PyGetSetDef{
-        .name = "mean",
-        .get = @ptrCast(&pca_get_mean),
-        .set = null,
-        .doc = "Mean vector used for centering data",
-        .closure = null,
-    },
-    c.PyGetSetDef{
-        .name = "components",
-        .get = @ptrCast(&pca_get_components),
-        .set = null,
-        .doc = "Principal components matrix (shape: dim × num_components)",
-        .closure = null,
-    },
-    c.PyGetSetDef{
-        .name = "eigenvalues",
-        .get = @ptrCast(&pca_get_eigenvalues),
-        .set = null,
-        .doc = "Eigenvalues (variances) in descending order",
-        .closure = null,
-    },
-    c.PyGetSetDef{
-        .name = "num_components",
-        .get = @ptrCast(&pca_get_num_components),
-        .set = null,
-        .doc = "Number of components retained",
-        .closure = null,
-    },
-    c.PyGetSetDef{
-        .name = "dim",
-        .get = @ptrCast(&pca_get_dim),
-        .set = null,
-        .doc = "Dimension of input vectors",
-        .closure = null,
-    },
-    c.PyGetSetDef{ .name = null, .get = null, .set = null, .doc = null, .closure = null },
-};
+var PCAMethods = python.toPyMethodDefArray(&pca_methods_metadata);
+var PCAGetSet = python.toPyGetSetDefArray(&pca_properties_metadata);
 
 pub var PCAType = python.buildTypeObject(.{
     .name = "zignal.PCA",
@@ -638,61 +572,70 @@ pub var PCAType = python.buildTypeObject(.{
 });
 
 /// Metadata for stub generation.
-pub const pca_class_metadata = stub_metadata.ClassInfo{
-    .name = "PCA",
-    .doc = pca_class_doc,
-    .methods = &.{
-        .{
-            .name = "fit",
-            .params = "self, data: Matrix, num_components: int|None = None",
-            .returns = "None",
-            .doc = pca_fit_doc,
-        },
-        .{
-            .name = "project",
-            .params = "self, vector: list[float]",
-            .returns = "list[float]",
-            .doc = pca_project_doc,
-        },
-        .{
-            .name = "transform",
-            .params = "self, data: Matrix",
-            .returns = "Matrix",
-            .doc = pca_transform_doc,
-        },
-        .{
-            .name = "reconstruct",
-            .params = "self, coefficients: list[float]",
-            .returns = "list[float]",
-            .doc = pca_reconstruct_doc,
-        },
+pub const pca_methods_metadata = [_]python.MethodWithMetadata{
+    .{
+        .name = "fit",
+        .meth = @ptrCast(&pca_fit),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS,
+        .params = "self, data: Matrix, num_components: int|None = None",
+        .returns = "None",
+        .doc = pca_fit_doc,
     },
-    .properties = &.{
-        .{
-            .name = "mean",
-            .type = "list[float]",
-            .doc = "Mean vector used for centering data",
-        },
-        .{
-            .name = "components",
-            .type = "Matrix",
-            .doc = "Principal components matrix (shape: dim × num_components)",
-        },
-        .{
-            .name = "eigenvalues",
-            .type = "list[float]",
-            .doc = "Eigenvalues (variances) in descending order",
-        },
-        .{
-            .name = "num_components",
-            .type = "int",
-            .doc = "Number of components retained",
-        },
-        .{
-            .name = "dim",
-            .type = "int",
-            .doc = "Dimension of input vectors",
-        },
+    .{
+        .name = "project",
+        .meth = @ptrCast(&pca_project),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS,
+        .params = "self, vector: list[float]",
+        .returns = "list[float]",
+        .doc = pca_project_doc,
     },
-    .special_methods = &pca_special_methods_metadata,
+    .{
+        .name = "transform",
+        .meth = @ptrCast(&pca_transform),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS,
+        .params = "self, data: Matrix",
+        .returns = "Matrix",
+        .doc = pca_transform_doc,
+    },
+    .{
+        .name = "reconstruct",
+        .meth = @ptrCast(&pca_reconstruct),
+        .flags = c.METH_VARARGS | c.METH_KEYWORDS,
+        .params = "self, coefficients: list[float]",
+        .returns = "list[float]",
+        .doc = pca_reconstruct_doc,
+    },
+};
+
+pub const pca_properties_metadata = [_]python.PropertyWithMetadata{
+    .{
+        .name = "mean",
+        .get = @ptrCast(&pca_get_mean),
+        .type = "list[float]",
+        .doc = "Mean vector used for centering data",
+    },
+    .{
+        .name = "components",
+        .get = @ptrCast(&pca_get_components),
+        .type = "Matrix",
+        .doc = "Principal components matrix (shape: dim × num_components)",
+    },
+    .{
+        .name = "eigenvalues",
+        .get = @ptrCast(&pca_get_eigenvalues),
+        .type = "list[float]",
+        .doc = "Eigenvalues (variances) in descending order",
+    },
+    .{
+        .name = "num_components",
+        .get = @ptrCast(&pca_get_num_components),
+        .type = "int",
+        .doc = "Number of components retained",
+    },
+    .{
+        .name = "dim",
+        .get = @ptrCast(&pca_get_dim),
+        .type = "int",
+        .doc = "Dimension of input vectors",
+    },
 };

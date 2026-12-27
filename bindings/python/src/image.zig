@@ -19,18 +19,11 @@ const pixel_iterator = @import("pixel_iterator.zig");
 const PyImage = @import("PyImage.zig");
 const python = @import("python.zig");
 const allocator = python.allocator;
-pub const registerType = python.register;
 const c = python.c;
 const stub_metadata = @import("stub_metadata.zig");
 
 const Rgba = zignal.Rgba(u8);
 const Rgb = zignal.Rgb(u8);
-
-pub const ImageVariant = union(enum) {
-    grayscale: Image(u8),
-    rgb: Image(Rgb),
-    rgba: Image(Rgba),
-};
 
 const image_class_doc =
     \\Image for processing and manipulation.
@@ -1109,7 +1102,7 @@ pub const image_methods_metadata = blk: {
             .meth = @ptrCast(&transforms.image_extract),
             .flags = c.METH_VARARGS | c.METH_KEYWORDS,
             .doc = transforms.image_extract_doc,
-            .params = "self, rect: Rectangle | tuple[float, float, float, float], angle: float = 0.0, size: int | tuple[int, int] | None = None, method: Interpolation = Interpolation.BILINEAR",
+            .params = "self, rect: Rectangle | tuple[float, float, float, float], angle: float = 0.0, size: int | tuple[int, int] | None = None, method: Interpolation = Interpolation.BILINEAR, border: BorderMode = BorderMode.ZERO",
             .returns = "Image",
         },
         .{
@@ -1404,12 +1397,6 @@ pub const image_special_methods_metadata = [_]stub_metadata.MethodInfo{
         .returns = "None",
     },
     .{
-        .name = "__format__",
-        .params = "self, format_spec: str",
-        .returns = "str",
-        .doc = image_format_doc,
-    },
-    .{
         .name = "__eq__",
         .params = "self, other: object",
         .returns = "bool",
@@ -1428,11 +1415,6 @@ var image_as_mapping = c.PyMappingMethods{
     .mp_subscript = image_getitem,
     .mp_ass_subscript = image_setitem,
 };
-
-/// Returns the ImageType pointer for sub-modules.
-pub fn getImageType() *c.PyTypeObject {
-    return &ImageType;
-}
 
 /// Creates a Python Image object by moving ownership from a Zignal image.
 /// The input must be an initialized, owned `zignal.Image(T)` with `T` in `u8`, `Rgb`, `Rgba`.

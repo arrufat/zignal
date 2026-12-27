@@ -128,23 +128,7 @@ fn assignment_get_total_cost(self_obj: ?*c.PyObject, closure: ?*anyopaque) callc
 }
 
 // Property definitions
-var assignment_getset = [_]c.PyGetSetDef{
-    .{
-        .name = "assignments",
-        .get = assignment_get_assignments,
-        .set = null,
-        .doc = "List of column indices for each row (None if unassigned)",
-        .closure = null,
-    },
-    .{
-        .name = "total_cost",
-        .get = assignment_get_total_cost,
-        .set = null,
-        .doc = "Total cost of the assignment",
-        .closure = null,
-    },
-    .{ .name = null, .get = null, .set = null, .doc = null, .closure = null },
-};
+var assignment_getset = python.toPyGetSetDefArray(&assignment_properties_metadata);
 
 pub var AssignmentType = python.buildTypeObject(.{
     .name = "zignal.Assignment",
@@ -552,6 +536,3 @@ pub const module_functions_metadata = [_]python.FunctionWithMetadata{
         .returns = "tuple[list[float], float]",
     },
 };
-
-/// PyMethodDef array generated at compile time.
-pub var optimization_methods = python.functionsToPyMethodDefArray(&module_functions_metadata);
